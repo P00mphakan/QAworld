@@ -92,19 +92,26 @@ interface LeaderboardViewProps {
 // Display order for Top 5 podium: 4th | 2nd | 1st (tallest) | 3rd | 5th
 const PODIUM_SLOT_ORDER = [3, 1, 0, 2, 4] as const;
 
-function getPodiumHeightPct(rank: number): number {
-  switch (rank) {
-    case 1:
-      return 100;
-    case 2:
-      return 78;
-    case 3:
-      return 64;
-    case 4:
-      return 50;
-    default:
-      return 42;
+function getPodiumPillarHeight(rank: number, isModal: boolean, compactStage: boolean): string {
+  if (isModal) {
+    switch (rank) {
+      case 1:
+        return '172px';
+      case 2:
+        return '136px';
+      case 3:
+        return '108px';
+      case 4:
+        return '86px';
+      default:
+        return '70px';
+    }
   }
+  const uHeights = compactStage
+    ? [285, 225, 180, 145, 118]
+    : [400, 315, 250, 200, 160];
+  const idx = Math.max(0, Math.min(4, rank - 1));
+  return `calc(${uHeights[idx]} * var(--u))`;
 }
 
 function getPodiumTheme(rank: number): {
@@ -246,7 +253,7 @@ export function LeaderboardView({
       <div
         className="shrink-0 flex items-end justify-center w-full"
         style={{
-          height: isModal ? '230px' : settings.showAllParticipants && restEntries.length > 0 ? '54%' : '82%',
+          paddingTop: isModal ? '8px' : 'calc(12 * var(--u))',
           gap: isModal ? '10px' : 'calc(20 * var(--u))',
           opacity: useSample ? 0.72 : 1,
         }}
@@ -254,13 +261,14 @@ export function LeaderboardView({
       >
         {podiumSlots.map((entry) => {
           const themeStyle = getPodiumTheme(entry.rank);
-          const heightPct = getPodiumHeightPct(entry.rank);
+          const compactStage = settings.showAllParticipants && restEntries.length > 0;
+          const pillarHeight = getPodiumPillarHeight(entry.rank, isModal, compactStage);
           const isFirst = entry.rank === 1;
 
           return (
             <div
               key={entry.participantId}
-              className="flex flex-col items-center justify-end h-full min-w-0"
+              className="flex flex-col items-center justify-end min-w-0"
               style={{
                 flex: '1 1 0',
                 maxWidth: isModal ? '136px' : 'calc(280 * var(--u))',
@@ -309,10 +317,9 @@ export function LeaderboardView({
 
               {/* Rising Podium Pillar */}
               <div
-                className="w-full flex flex-col items-center justify-between text-white shadow-[var(--shadow-2)]"
+                className="w-full shrink-0 flex flex-col items-center justify-between text-white shadow-[var(--shadow-2)] transition-all duration-500"
                 style={{
-                  height: `${heightPct}%`,
-                  minHeight: isModal ? '72px' : 'calc(110 * var(--u))',
+                  height: pillarHeight,
                   background: themeStyle.pillarBg,
                   border: themeStyle.ring,
                   borderRadius: isModal ? '12px 12px 0 0' : 'calc(18 * var(--u)) calc(18 * var(--u)) 0 0',
