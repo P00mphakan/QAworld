@@ -635,34 +635,34 @@ export default function EditorPage() {
         )}
 
         {/* Top Header (56px) */}
-        <header className="h-14 shrink-0 bg-[var(--ml-canvas)] border-b border-[var(--ml-divider)] px-3 md:px-4 flex items-center justify-between gap-2 z-[var(--z-header)]">
+        <header className="h-14 shrink-0 bg-[var(--ml-canvas)] border-b border-[var(--ml-divider)] px-2 sm:px-3 md:px-4 flex items-center justify-between gap-1.5 sm:gap-2 z-[var(--z-header)]">
           {/* Left: Back to Home + Logo + Deck Title + Deck Switcher + Save indicator */}
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 overflow-hidden">
             <Link
               to="/"
               title="กลับหน้าโปรเจกต์ทั้งหมด"
               aria-label="โปรเจกต์ทั้งหมด"
-              className="h-8 px-2.5 rounded-full hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)] inline-flex items-center gap-1 no-underline shrink-0"
+              className="h-8 px-1.5 sm:px-2.5 rounded-full hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)] inline-flex items-center gap-1 no-underline shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden md:inline">โปรเจกต์ทั้งหมด</span>
+              <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">โปรเจกต์ทั้งหมด</span>
             </Link>
 
             <Link
               to="/"
               aria-label="หน้าแรก DENT QA LIVE"
-              className="shrink-0 mr-0.5"
+              className="hidden sm:inline-flex shrink-0 mr-0.5"
             >
               <BrandLogo size={26} showWordmark={false} />
             </Link>
 
-            <div className="flex items-center gap-0.5 min-w-0">
+            <div className="flex items-center gap-0.5 min-w-0 flex-1 max-w-[260px]">
               <input
                 type="text"
                 value={deck.title}
                 aria-label="ชื่องานนำเสนอ"
                 onChange={(e) => scheduleDeckPatch({ title: e.target.value })}
-                className="min-w-[100px] max-w-[200px] md:max-w-[240px] px-2 py-1 rounded-lg text-sm md:text-base font-semibold text-[var(--ml-ink)] bg-transparent hover:bg-[var(--ml-surface-hover)] focus:bg-white focus:outline-2 focus:outline-[var(--ml-primary)] truncate"
+                className="w-full min-w-0 px-1.5 sm:px-2 py-1 rounded-lg text-sm md:text-base font-semibold text-[var(--ml-ink)] bg-transparent hover:bg-[var(--ml-surface-hover)] focus:bg-white focus:outline-2 focus:outline-[var(--ml-primary)] truncate"
               />
               <button
                 type="button"
@@ -709,7 +709,7 @@ export default function EditorPage() {
           <div
             role="tablist"
             aria-label="โหมดการทำงาน"
-            className="hidden sm:inline-flex items-center gap-1 p-1 rounded-full bg-[var(--ml-workspace)]"
+            className="hidden md:inline-flex items-center gap-1 p-1 rounded-full bg-[var(--ml-workspace)] shrink-0"
           >
             <button
               type="button"
@@ -743,7 +743,7 @@ export default function EditorPage() {
           </div>
 
           {/* Right: Room code + Theme + Export + Present */}
-          <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 shrink-0">
             <button
               type="button"
               onClick={async () => {
@@ -755,7 +755,7 @@ export default function EditorPage() {
                 }
               }}
               title={`คัดลอกลิงก์ ${joinUrl}`}
-              className="hidden md:inline-flex h-9 px-3 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] hover:bg-[var(--ml-primary-ring)]/60 text-xs font-bold tabular-nums items-center gap-1.5 cursor-pointer"
+              className="hidden xl:inline-flex h-9 px-3 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] hover:bg-[var(--ml-primary-ring)]/60 text-xs font-bold tabular-nums items-center gap-1.5 cursor-pointer"
             >
               <span>รหัส {formatRoomCode(deck.roomCode)}</span>
               {copiedCode ? (
@@ -769,9 +769,10 @@ export default function EditorPage() {
             <div className="relative">
               <button
                 type="button"
+                aria-label="เลือกธีม"
                 aria-expanded={themeMenuOpen}
                 onClick={() => setThemeMenuOpen((v) => !v)}
-                className="h-9 px-2.5 rounded-full hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 rounded-full hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Palette className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
                 <span className="hidden lg:inline">ธีม</span>
@@ -826,7 +827,8 @@ export default function EditorPage() {
               type="button"
               onClick={() => setCollabOpen(true)}
               title="แชร์และดูประวัติโปรเจกต์"
-              className="h-9 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+              aria-label="แชร์และดูประวัติโปรเจกต์"
+              className="h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 lg:px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Share2 className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
               <span className="hidden lg:inline">แชร์ ({1 + deck.collaborators.length})</span>
@@ -835,10 +837,11 @@ export default function EditorPage() {
             <button
               type="button"
               onClick={() => setExportOpen(true)}
-              className="h-9 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+              aria-label="Export results"
+              className="h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 lg:px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <FileDown className="w-4 h-4 text-[var(--ml-primary)]" aria-hidden="true" />
-              <span className="hidden md:inline">Export results</span>
+              <span className="hidden lg:inline">Export results</span>
             </button>
 
             {editorMode === 'create' && selectedSlide && (
@@ -846,7 +849,7 @@ export default function EditorPage() {
                 type="button"
                 onClick={() => setMobileInspectorOpen((v) => !v)}
                 aria-label="ตั้งค่าสไลด์"
-                className="lg:hidden h-9 w-9 rounded-full border border-[var(--ml-divider)] bg-white inline-flex items-center justify-center text-[var(--ml-ink)] cursor-pointer"
+                className="lg:hidden h-8 w-8 sm:h-9 sm:w-9 rounded-full border border-[var(--ml-divider)] bg-white inline-flex items-center justify-center text-[var(--ml-ink)] cursor-pointer"
               >
                 <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -856,7 +859,7 @@ export default function EditorPage() {
               type="button"
               onClick={handlePresent}
               title="นำเสนอ (Ctrl/⌘ + Enter)"
-              className="h-9 md:h-10 px-4 md:px-5 rounded-full bg-[var(--ml-primary)] hover:bg-[var(--ml-primary-hover)] active:bg-[var(--ml-primary-pressed)] text-white text-xs md:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-8 sm:h-9 md:h-10 px-3 sm:px-4 md:px-5 rounded-full bg-[var(--ml-primary)] hover:bg-[var(--ml-primary-hover)] active:bg-[var(--ml-primary-pressed)] text-white text-xs md:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
               <span>นำเสนอ</span>
@@ -864,8 +867,8 @@ export default function EditorPage() {
           </div>
         </header>
 
-        {/* Mobile Create | Results bar */}
-        <div className="sm:hidden shrink-0 bg-white border-b border-[var(--ml-divider)] px-3 py-1.5 flex justify-center">
+        {/* Mobile & Tablet Create | Results bar */}
+        <div className="md:hidden shrink-0 bg-white border-b border-[var(--ml-divider)] px-3 py-1.5 flex items-center justify-center gap-2">
           <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-[var(--ml-workspace)]">
             <button
               type="button"
