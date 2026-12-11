@@ -1438,19 +1438,35 @@ export function createApp(): express.Express {
           slide.options = optCheck.value;
         }
         if (body.settings !== undefined) {
+          const prevTimer = slide.settings.timerSeconds;
           const sCheck = validateSelectAnswerSettings(slide.settings, body.settings);
           if (!sCheck.ok) {
             throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
           }
           slide.settings = sCheck.value;
+          if (slide.settings.timerSeconds !== prevTimer) {
+            slide.state.quizPhase = undefined;
+            slide.state.quizStartedAt = null;
+            slide.state.quizEndsAt = null;
+            slide.state.answerRevealed = false;
+            slide.state.votingLocked = false;
+          }
         }
       } else if (slide.type === 'type_answer') {
         if (body.settings !== undefined) {
+          const prevTimer = slide.settings.timerSeconds;
           const sCheck = validateTypeAnswerSettings(slide.settings, body.settings);
           if (!sCheck.ok) {
             throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
           }
           slide.settings = sCheck.value;
+          if (slide.settings.timerSeconds !== prevTimer) {
+            slide.state.quizPhase = undefined;
+            slide.state.quizStartedAt = null;
+            slide.state.quizEndsAt = null;
+            slide.state.answerRevealed = false;
+            slide.state.votingLocked = false;
+          }
         }
       } else if (slide.type === 'leaderboard') {
         if (body.settings !== undefined) {
@@ -1624,6 +1640,19 @@ export function createApp(): express.Express {
       if (changed || deck.live.slideActivatedAt == null) {
         deck.live.slideActivatedAt = targetSlideId ? now : null;
       }
+      // On a fresh presentation start, clear any expired quiz timers from previous runs
+      if (!wasLive) {
+        for (const s of deck.slides) {
+          if (isScoredSlide(s) && s.state.quizEndsAt && s.state.quizEndsAt < now) {
+            s.state.quizPhase = undefined;
+            s.state.quizStartedAt = null;
+            s.state.quizEndsAt = null;
+            s.state.answerRevealed = false;
+            s.state.votingLocked = false;
+            changed = true;
+          }
+        }
+      }
       const targetSlide = targetSlideId
         ? deck.slides.find((s) => s.id === targetSlideId) ?? null
         : null;
@@ -1716,9 +1745,31 @@ export function createApp(): express.Express {
           body.quizAction !== 'lobby' &&
           body.quizAction !== 'reset_timer' &&
           body.quizAction !== 'reveal' &&
-          maybeEnterQuizLobby(targetSlide)
+          isScoredSlide(targetSlide) &&
+          !targetSlide.state.quizStartedAt &&
+          !targetSlide.state.answerRevealed
         ) {
-          changed = true;
+          const anotherQuizAlreadyStarted = deck.slides.some(
+            (s) =>
+              s.id !== targetSlide.id &&
+              isScoredSlide(s) &&
+              (Boolean(s.state.quizStartedAt) || Boolean(s.state.answerRevealed)),
+          );
+          if (anotherQuizAlreadyStarted) {
+            // Players are already in the quiz: immediately start THIS slide's own timerSeconds!
+            targetSlide.state.quizPhase = 'running';
+            targetSlide.state.votingLocked = false;
+            targetSlide.state.answerRevealed = false;
+            targetSlide.state.quizStartedAt = now;
+            targetSlide.state.quizEndsAt =
+              targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
+                ? now + targetSlide.settings.timerSeconds * 1000
+                : null;
+            deck.live.slideActivatedAt = now;
+            changed = true;
+          } else if (maybeEnterQuizLobby(targetSlide)) {
+            changed = true;
+          }
         }
         if (typeof body.votingLocked === 'boolean') {
           if (targetSlide.state.votingLocked !== body.votingLocked) {

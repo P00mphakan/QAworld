@@ -67,6 +67,7 @@ export function TypeAnswerForm({
       <div className="space-y-4 flex-1">
         <div className="flex items-center justify-between">
           <QuizCountdownBadge
+            key={slide.id}
             compact
             timerSeconds={slide.settings.timerSeconds}
             quizStartedAt={slide.quizStartedAt}

@@ -67,6 +67,7 @@ export function SelectAnswerForm({
       <fieldset className="border-0 p-0 m-0 flex-1 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <QuizCountdownBadge
+            key={slide.id}
             compact
             timerSeconds={slide.settings.timerSeconds}
             quizStartedAt={slide.quizStartedAt}

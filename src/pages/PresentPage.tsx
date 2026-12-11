@@ -280,6 +280,29 @@ export default function PresentPage() {
               (s.type === 'multiple_choice' && s.options.some((o) => o.isCorrect)) ||
               (s.type === 'pin_on_image' && Boolean(s.settings.targetZone));
             if (isScored && !s.state.quizStartedAt && !s.state.answerRevealed) {
+              const anotherQuizStarted = curr.slides.some(
+                (other) =>
+                  other.id !== s.id &&
+                  (other.type === 'select_answer' ||
+                    other.type === 'type_answer' ||
+                    (other.type === 'multiple_choice' && other.options.some((o) => o.isCorrect)) ||
+                    (other.type === 'pin_on_image' && Boolean(other.settings.targetZone))) &&
+                  (Boolean(other.state.quizStartedAt) || Boolean(other.state.answerRevealed)),
+              );
+              if (anotherQuizStarted) {
+                const isTimerQuiz = s.type === 'select_answer' || s.type === 'type_answer';
+                return {
+                  ...s,
+                  state: {
+                    ...s.state,
+                    quizPhase: 'running',
+                    votingLocked: false,
+                    quizStartedAt: now,
+                    quizEndsAt: isTimerQuiz ? now + s.settings.timerSeconds * 1000 : null,
+                    answerRevealed: false,
+                  },
+                };
+              }
               return {
                 ...s,
                 state: {
