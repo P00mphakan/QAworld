@@ -650,7 +650,7 @@ export default function EditorPage() {
 
             <Link
               to="/"
-              aria-label="หน้าแรก DEN TLIVE"
+              aria-label="หน้าแรก DENT QA LIVE"
               className="shrink-0 mr-0.5"
             >
               <BrandLogo size={26} showWordmark={false} />

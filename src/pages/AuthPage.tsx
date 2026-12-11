@@ -103,7 +103,7 @@ export default function AuthPage() {
         <div className="flex flex-col items-center text-center space-y-2">
           <BrandLogo size={34} />
           <h1 className="m-0 text-xl font-bold text-[var(--ml-ink)]">
-            {mode === 'login' ? 'เข้าสู่ระบบ DEN TLIVE' : 'สร้างบัญชี DEN TLIVE'}
+            {mode === 'login' ? 'เข้าสู่ระบบ DENT QA LIVE' : 'สร้างบัญชี DENT QA LIVE'}
           </h1>
           <p className="m-0 text-sm text-[var(--ml-muted)] leading-[1.6]">
             {mode === 'login'

@@ -316,7 +316,7 @@ export function buildExportCsv(params: {
   deck.slides.forEach((s, idx) => slideIndexById.set(s.id, { no: idx + 1, slide: s }));
 
   if (kind === 'full_report' && summary) {
-    lines.push(csvRow([{ value: `DEN TLIVE Report: ${deck.title}` }]));
+    lines.push(csvRow([{ value: `DENT QA LIVE Report: ${deck.title}` }]));
     lines.push(
       csvRow([
         { value: `Session: ${sessionLabel}` },
