@@ -220,7 +220,10 @@ export const api = {
   },
 
   // Slides
-  createSlide(deckId: DeckId, body: CreateSlideRequest): Promise<{ ok: true; deck: Deck; slide: Slide }> {
+  createSlide(
+    deckId: DeckId,
+    body: CreateSlideRequest,
+  ): Promise<{ ok: true; deck: Deck; slideId: SlideId; slide?: Slide }> {
     return request(`/api/decks/${encodeURIComponent(deckId)}/slides`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -245,7 +248,11 @@ export const api = {
       },
     );
   },
-  duplicateSlide(deckId: DeckId, slideId: SlideId, version: number): Promise<{ ok: true; deck: Deck; slide: Slide }> {
+  duplicateSlide(
+    deckId: DeckId,
+    slideId: SlideId,
+    version: number,
+  ): Promise<{ ok: true; deck: Deck; slideId: SlideId; slide?: Slide }> {
     return request(`/api/decks/${encodeURIComponent(deckId)}/slides/${encodeURIComponent(slideId)}/duplicate`, {
       method: 'POST',
       body: JSON.stringify({ version }),

@@ -421,7 +421,9 @@ export default function EditorPage() {
           afterSlideId: selectedSlide?.id,
         });
         setDeck(res.deck);
-        setSelectedSlideId(res.slide.id);
+        const createdId =
+          res.slideId ?? res.slide?.id ?? res.deck.slides[res.deck.slides.length - 1]?.id ?? null;
+        if (createdId) setSelectedSlideId(createdId);
         setGridOpen(false);
         setEditorMode('create');
         setSaveStatus('saved');
@@ -443,7 +445,9 @@ export default function EditorPage() {
       try {
         const res = await api.duplicateSlide(deck.id, slideId, deck.version);
         setDeck(res.deck);
-        setSelectedSlideId(res.slide.id);
+        const dupId =
+          res.slideId ?? res.slide?.id ?? res.deck.slides[res.deck.slides.length - 1]?.id ?? null;
+        if (dupId) setSelectedSlideId(dupId);
         showToast('ทำสำเนาสไลด์แล้ว', { tone: 'success' });
       } catch {
         showToast('ทำสำเนาสไลด์ไม่สำเร็จ', { tone: 'danger' });
@@ -481,7 +485,8 @@ export default function EditorPage() {
                 type: deleted.slide.type,
                 question: deleted.slide.question,
               });
-              const patched = await api.patchSlide(currentDeck.id, recreated.slide.id, {
+              const recreatedId = recreated.slideId ?? recreated.slide?.id ?? '';
+              const patched = await api.patchSlide(currentDeck.id, recreatedId, {
                 version: recreated.deck.version,
                 question: deleted.slide.question,
                 ...(deleted.slide.type === 'multiple_choice'
@@ -490,7 +495,7 @@ export default function EditorPage() {
                 settings: deleted.slide.settings,
               });
               setDeck(patched.deck);
-              setSelectedSlideId(recreated.slide.id);
+              if (recreatedId) setSelectedSlideId(recreatedId);
               lastDeletedRef.current = null;
             } catch {
               showToast('กู้คืนสไลด์ไม่สำเร็จ', { tone: 'danger' });
@@ -541,8 +546,9 @@ export default function EditorPage() {
           selectedSlide.id,
           created.deck.version,
         );
+        const createdId = created.slideId ?? created.slide?.id ?? null;
         setDeck(deleted.deck);
-        setSelectedSlideId(created.slide.id);
+        if (createdId) setSelectedSlideId(createdId);
         setAggregates((prev) => {
           const copy = { ...prev };
           delete copy[selectedSlide.id];
