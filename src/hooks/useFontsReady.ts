@@ -19,7 +19,7 @@ export function useFontsReady(): number {
         await Promise.allSettled([
           document.fonts.ready,
           document.fonts.load('600 64px "Sarabun"', 'กิ่ปั้ญูรู้สึก'),
-          document.fonts.load('700 64px "Plus Jakarta Sans"', 'AgMentiLive'),
+          document.fonts.load('700 64px "Plus Jakarta Sans"', 'AgDENTLIVE'),
         ]);
       } catch {
         // fallback cleanly

@@ -49,6 +49,15 @@ export const LIMITS = {
   feedBufferMax: 200,
   feedPageMax: 50,
 
+  // Accounts & auth
+  usernameMin: 3,
+  usernameMax: 24,
+  displayNameMin: 1,
+  displayNameMax: 40,
+  passwordMin: 6,
+  passwordMax: 128,
+  emailMax: 120,
+
   // Rate limits
   joinPerMinPerIp: 30,
   submitPerParticipantBurst: 5,

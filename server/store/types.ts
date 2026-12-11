@@ -7,6 +7,7 @@ import type {
   OptionId,
   Participant,
   ParticipantId,
+  ProjectLogEntry,
   RoomCode,
   SessionId,
   Slide,
@@ -16,8 +17,12 @@ import type {
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  UserAccount,
+  UserId,
   WordEntry,
 } from '../../shared/types.js';
+
+export type StoredUser = UserAccount & { passwordHash: string };
 
 export interface SubmitCommand {
   deckId: DeckId;
@@ -68,13 +73,24 @@ export interface DataStore {
 
   seedIfEmpty(): Promise<void>;
 
+  // Users
+  createUser(user: StoredUser): Promise<UserAccount>;
+  getUserById(id: UserId): Promise<UserAccount | null>;
+  findUserByIdentifier(identifier: string): Promise<StoredUser | null>;
+  searchUsers(query: string, limit?: number): Promise<UserAccount[]>;
+
   // Decks
-  listDecks(): Promise<DeckSummary[]>;
+  listDecks(userId?: UserId): Promise<DeckSummary[]>;
+  allRoomCodes(): Promise<Set<RoomCode>>;
   getDeck(id: DeckId): Promise<Deck | null>;
   getDeckIdByCode(code: RoomCode): Promise<DeckId | null>;
   saveDeck(deck: Deck, expectedVersion?: number): Promise<Deck>;
   deleteDeck(id: DeckId): Promise<void>;
   bumpVersion(deckId: DeckId): Promise<number>;
+
+  // Project activity logs
+  appendProjectLog(entry: ProjectLogEntry): Promise<void>;
+  getProjectLogs(deckId: DeckId, limit?: number): Promise<ProjectLogEntry[]>;
 
   // Participants & submissions
   addParticipant(deckId: DeckId, sessionId: SessionId, p: Participant): Promise<void>;

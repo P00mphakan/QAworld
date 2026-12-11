@@ -14,6 +14,7 @@ import type {
   OptionId,
   Participant,
   ParticipantId,
+  ProjectLogEntry,
   RoomCode,
   SessionId,
   Slide,
@@ -22,16 +23,18 @@ import type {
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  UserAccount,
+  UserId,
   WordCloudAggregate,
   WordCount,
   WordEntry,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
 import { computeSubmissionScore } from './scoring.js';
-import { buildStarterDeck } from './seed.js';
 import type {
   DataStore,
   SessionStats,
+  StoredUser,
   SubmissionQuery,
   SubmitCommand,
   SubmitOutcome,
@@ -142,7 +145,14 @@ export class MemoryFileStore implements DataStore {
   private readonly dataDir: string;
   private readonly decksDir: string;
   private readonly sessionsDir: string;
+  private readonly logsDir: string;
   private readonly trashDir: string;
+  private readonly usersFile: string;
+
+  private readonly usersById = new Map<UserId, StoredUser>();
+  private readonly userIdByEmail = new Map<string, UserId>();
+  private readonly userIdByUsername = new Map<string, UserId>();
+  private readonly projectLogs = new Map<DeckId, ProjectLogEntry[]>(); // newest first
 
   private readonly decks = new Map<DeckId, Deck>();
   private readonly codeIndex = new Map<RoomCode, DeckId>();
@@ -154,6 +164,8 @@ export class MemoryFileStore implements DataStore {
   // Persistence queues
   private readonly deckWriteTimers = new Map<DeckId, NodeJS.Timeout>();
   private readonly deckWriteChains = new Map<DeckId, Promise<void>>();
+  private usersWriteChain: Promise<void> = Promise.resolve();
+  private readonly logWriteChains = new Map<DeckId, Promise<void>>();
   private readonly ndjsonBuffers = new Map<string, string[]>(); // `${deckId}:${sessionId}`
   private readonly ndjsonFlushTimers = new Map<string, NodeJS.Timeout>();
   private readonly ndjsonWriteChains = new Map<string, Promise<void>>();
@@ -165,13 +177,16 @@ export class MemoryFileStore implements DataStore {
     this.dataDir = dataDir?.trim() || process.env.DATA_DIR?.trim() || path.resolve(process.cwd(), 'data');
     this.decksDir = path.join(this.dataDir, 'decks');
     this.sessionsDir = path.join(this.dataDir, 'sessions');
+    this.logsDir = path.join(this.dataDir, 'logs');
     this.trashDir = path.join(this.dataDir, 'trash');
+    this.usersFile = path.join(this.dataDir, 'users.json');
 
     let canWrite = false;
     if (!process.env.VERCEL) {
       try {
         fs.mkdirSync(this.decksDir, { recursive: true });
         fs.mkdirSync(this.sessionsDir, { recursive: true });
+        fs.mkdirSync(this.logsDir, { recursive: true });
         canWrite = true;
       } catch {
         canWrite = false;
@@ -196,12 +211,31 @@ export class MemoryFileStore implements DataStore {
     if (this.initialized) return;
     if (this.persistent) {
       try {
+        const usersRaw = await fsp.readFile(this.usersFile, 'utf8');
+        const parsedUsers = JSON.parse(usersRaw) as StoredUser[];
+        if (Array.isArray(parsedUsers)) {
+          for (const u of parsedUsers) {
+            if (u && typeof u.id === 'string' && typeof u.email === 'string') {
+              this.usersById.set(u.id, u);
+              this.userIdByEmail.set(u.email.toLowerCase(), u.id);
+              this.userIdByUsername.set(u.username.toLowerCase(), u.id);
+            }
+          }
+        }
+      } catch {
+        // No users.json yet
+      }
+
+      try {
         const files = await fsp.readdir(this.decksDir);
         for (const file of files) {
           if (!file.endsWith('.json')) continue;
           const fullPath = path.join(this.decksDir, file);
           const deck = await this.readDeckFileWithBackup(fullPath);
           if (!deck) continue;
+          deck.ownerId = deck.ownerId ?? '';
+          deck.ownerName = deck.ownerName ?? 'Owner';
+          deck.collaborators = Array.isArray(deck.collaborators) ? deck.collaborators : [];
           this.decks.set(deck.id, deck);
           this.codeIndex.set(deck.roomCode, deck.id);
           this.liveVersions.set(deck.id, deck.live.stateVersion || 1);
@@ -531,22 +565,114 @@ export class MemoryFileStore implements DataStore {
       if (deckId && sessionId) this.flushNdjsonKey(deckId, sessionId);
     }
     await Promise.all([
+      this.usersWriteChain,
+      ...Array.from(this.logWriteChains.values()),
       ...Array.from(this.deckWriteChains.values()),
       ...Array.from(this.ndjsonWriteChains.values()),
     ]);
   }
 
-  async seedIfEmpty(): Promise<void> {
-    await this.ensureInitialized();
-    if (this.decks.size > 0) return;
-    const starter = buildStarterDeck(new Set(this.codeIndex.keys()));
-    await this.saveDeck(starter);
+  private persistUsers(): void {
+    if (!this.persistent) return;
+    const snapshot = Array.from(this.usersById.values());
+    this.usersWriteChain = this.usersWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        const tmp = `${this.usersFile}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+        await fsp.mkdir(this.dataDir, { recursive: true });
+        await fsp.writeFile(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
+        await fsp.rename(tmp, this.usersFile);
+      });
   }
 
-  async listDecks(): Promise<DeckSummary[]> {
+  private toPublicUser(u: StoredUser): UserAccount {
+    return {
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      displayName: u.displayName,
+      createdAt: u.createdAt,
+    };
+  }
+
+  async seedIfEmpty(): Promise<void> {
+    await this.ensureInitialized();
+  }
+
+  async createUser(user: StoredUser): Promise<UserAccount> {
+    await this.ensureInitialized();
+    const emailKey = user.email.trim().toLowerCase();
+    const unameKey = user.username.trim().toLowerCase();
+    if (this.userIdByEmail.has(emailKey)) {
+      throw new AppError('EMAIL_TAKEN', 'This email is already registered', { field: 'email' });
+    }
+    if (this.userIdByUsername.has(unameKey)) {
+      throw new AppError('USERNAME_TAKEN', 'This username is already taken', {
+        field: 'username',
+      });
+    }
+    const stored: StoredUser = {
+      ...user,
+      email: emailKey,
+      username: unameKey,
+    };
+    this.usersById.set(stored.id, stored);
+    this.userIdByEmail.set(emailKey, stored.id);
+    this.userIdByUsername.set(unameKey, stored.id);
+    this.persistUsers();
+    return this.toPublicUser(stored);
+  }
+
+  async getUserById(id: UserId): Promise<UserAccount | null> {
+    await this.ensureInitialized();
+    const u = this.usersById.get(id);
+    return u ? this.toPublicUser(u) : null;
+  }
+
+  async findUserByIdentifier(identifier: string): Promise<StoredUser | null> {
+    await this.ensureInitialized();
+    const key = identifier.trim().toLowerCase();
+    if (!key) return null;
+    const uid = this.userIdByEmail.get(key) ?? this.userIdByUsername.get(key);
+    if (!uid) return null;
+    const u = this.usersById.get(uid);
+    return u ? { ...u } : null;
+  }
+
+  async searchUsers(query: string, limit = 10): Promise<UserAccount[]> {
+    await this.ensureInitialized();
+    const q = query.trim().toLowerCase();
+    const max = Math.max(1, Math.min(20, limit));
+    const matches: UserAccount[] = [];
+    for (const u of this.usersById.values()) {
+      if (
+        !q ||
+        u.email.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q)
+      ) {
+        matches.push(this.toPublicUser(u));
+        if (matches.length >= max) break;
+      }
+    }
+    return matches;
+  }
+
+  async allRoomCodes(): Promise<Set<RoomCode>> {
+    await this.ensureInitialized();
+    return new Set(this.codeIndex.keys());
+  }
+
+  async listDecks(userId?: UserId): Promise<DeckSummary[]> {
     await this.ensureInitialized();
     const summaries: DeckSummary[] = [];
     for (const deck of this.decks.values()) {
+      const isOwner = userId ? deck.ownerId === userId : true;
+      const isCollab = userId
+        ? deck.collaborators.some((c) => c.userId === userId)
+        : false;
+      if (userId && !isOwner && !isCollab) continue;
+
       const rt = await this.getOrReplaySession(deck.id, deck.activeSessionId, deck.slides);
       let responseCount = 0;
       for (const rec of rt.submissions.values()) {
@@ -556,6 +682,10 @@ export class MemoryFileStore implements DataStore {
         id: deck.id,
         title: deck.title,
         roomCode: deck.roomCode,
+        ownerId: deck.ownerId,
+        ownerName: deck.ownerName,
+        collaboratorCount: deck.collaborators.length,
+        myRole: isOwner ? 'owner' : 'collaborator',
         slideCount: deck.slides.length,
         isLive: deck.live.isLive,
         updatedAt: deck.updatedAt,
@@ -564,6 +694,62 @@ export class MemoryFileStore implements DataStore {
     }
     summaries.sort((a, b) => b.updatedAt - a.updatedAt);
     return summaries;
+  }
+
+  async appendProjectLog(entry: ProjectLogEntry): Promise<void> {
+    await this.ensureInitialized();
+    let list = this.projectLogs.get(entry.deckId);
+    if (!list) {
+      list = await this.readProjectLogsFromDisk(entry.deckId);
+      this.projectLogs.set(entry.deckId, list);
+    }
+    list.unshift(entry);
+    if (list.length > 200) list.length = 200;
+
+    if (this.persistent) {
+      const filePath = path.join(this.logsDir, `${entry.deckId}.ndjson`);
+      const line = JSON.stringify(entry) + '\n';
+      const prev = this.logWriteChains.get(entry.deckId) ?? Promise.resolve();
+      const next = prev
+        .catch(() => undefined)
+        .then(async () => {
+          await fsp.mkdir(this.logsDir, { recursive: true });
+          await fsp.appendFile(filePath, line, 'utf8');
+        });
+      this.logWriteChains.set(entry.deckId, next);
+    }
+  }
+
+  private async readProjectLogsFromDisk(deckId: DeckId): Promise<ProjectLogEntry[]> {
+    if (!this.persistent) return [];
+    const filePath = path.join(this.logsDir, `${deckId}.ndjson`);
+    try {
+      const raw = await fsp.readFile(filePath, 'utf8');
+      const out: ProjectLogEntry[] = [];
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          out.push(JSON.parse(trimmed) as ProjectLogEntry);
+        } catch {
+          // Ignore malformed line
+        }
+      }
+      out.reverse();
+      return out.slice(0, 200);
+    } catch {
+      return [];
+    }
+  }
+
+  async getProjectLogs(deckId: DeckId, limit = 200): Promise<ProjectLogEntry[]> {
+    await this.ensureInitialized();
+    let list = this.projectLogs.get(deckId);
+    if (!list) {
+      list = await this.readProjectLogsFromDisk(deckId);
+      this.projectLogs.set(deckId, list);
+    }
+    return list.slice(0, Math.max(1, Math.min(200, limit)));
   }
 
   async getDeck(id: DeckId): Promise<Deck | null> {
@@ -618,6 +804,7 @@ export class MemoryFileStore implements DataStore {
     this.codeIndex.delete(existing.roomCode);
     this.liveVersions.delete(id);
     this.online.delete(id);
+    this.projectLogs.delete(id);
 
     for (const sess of existing.sessions) {
       const skey = this.sessionKey(id, sess.id);
@@ -639,6 +826,7 @@ export class MemoryFileStore implements DataStore {
           await fsp.unlink(src).catch(() => undefined);
         });
         await fsp.unlink(`${src}.bak`).catch(() => undefined);
+        await fsp.unlink(path.join(this.logsDir, `${id}.ndjson`)).catch(() => undefined);
       } catch {
         // Best-effort cleanup
       }

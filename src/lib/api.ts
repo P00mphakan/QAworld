@@ -1,6 +1,10 @@
 import type {
+  AddCollaboratorRequest,
   AdminMeResponse,
   ApiErrorBody,
+  AuthLoginRequest,
+  AuthMeResponse,
+  AuthSignupRequest,
   ChoiceOption,
   CreateDeckRequest,
   CreateSlideRequest,
@@ -19,6 +23,7 @@ import type {
   Paginated,
   PatchDeckRequest,
   PatchSlideRequest,
+  ProjectLogsResponse,
   ReorderSlidesRequest,
   ResultsResponse,
   RoomCode,
@@ -31,6 +36,9 @@ import type {
   SubmissionRecord,
   SubmitRequest,
   SubmitResponse,
+  UserAccount,
+  UserId,
+  UserSearchResponse,
   WordRespondentsResponse,
 } from '../../shared/types.js';
 
@@ -124,6 +132,29 @@ export const api = {
     return request('/api/server-info');
   },
 
+  // User Account Auth
+  authMe(): Promise<AuthMeResponse> {
+    return request('/api/auth/me');
+  },
+  authSignup(body: AuthSignupRequest): Promise<{ ok: true; user: UserAccount }> {
+    return request('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  authLogin(body: AuthLoginRequest): Promise<{ ok: true; user: UserAccount }> {
+    return request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  authLogout(): Promise<{ ok: true }> {
+    return request('/api/auth/logout', { method: 'POST' });
+  },
+  searchUsers(q: string): Promise<UserSearchResponse> {
+    return request(`/api/users/search?q=${encodeURIComponent(q)}`);
+  },
+
   // Admin auth
   adminMe(): Promise<AdminMeResponse> {
     return request('/api/admin/me');
@@ -169,6 +200,23 @@ export const api = {
     return request(`/api/decks/${encodeURIComponent(deckId)}/duplicate`, {
       method: 'POST',
     });
+  },
+
+  // Collaborators & Project Logs
+  addCollaborator(deckId: DeckId, body: AddCollaboratorRequest): Promise<{ ok: true; deck: Deck }> {
+    return request(`/api/decks/${encodeURIComponent(deckId)}/collaborators`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  removeCollaborator(deckId: DeckId, userId: UserId): Promise<{ ok: true; deck: Deck }> {
+    return request(
+      `/api/decks/${encodeURIComponent(deckId)}/collaborators/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    );
+  },
+  getProjectLogs(deckId: DeckId): Promise<ProjectLogsResponse> {
+    return request(`/api/decks/${encodeURIComponent(deckId)}/logs`);
   },
 
   // Slides

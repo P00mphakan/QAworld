@@ -12,6 +12,7 @@ import { normalizeWordEntry } from '../shared/normalize.js';
 import { generateRoomCode, parseRoomCode } from '../shared/roomCode.js';
 import type {
   AdminMeResponse,
+  AuthMeResponse,
   CsvExportKind,
   Deck,
   HealthResponse,
@@ -21,12 +22,17 @@ import type {
   MeResponse,
   MultipleChoiceSlide,
   Participant,
+  ProjectCollaborator,
+  ProjectLogEntry,
+  ProjectLogsResponse,
   PublicRoomState,
   PublicSlide,
   ServerInfoResponse,
   SessionMeta,
   Slide,
   SlideAggregate,
+  UserAccount,
+  UserSearchResponse,
   WordCloudSlide,
   WordEntry,
 } from '../shared/types.js';
@@ -36,11 +42,15 @@ import {
   validateDeckSettingsPatch,
   validateDeckTitle,
   validateDescription,
+  validateDisplayName,
+  validateEmail,
   validateMcSettings,
   validateMultipleChoiceSubmission,
   validateParticipantName,
+  validatePassword,
   validateQuestion,
   validateSlideType,
+  validateUsername,
   validateWordCloudSettings,
   validateWordCloudSubmission,
 } from '../shared/validate.js';
@@ -49,15 +59,22 @@ import { AppError } from './errors.js';
 import { detectLanInfo } from './lan.js';
 import { buildDeckResultsSummary } from './resultsSummary.js';
 import { getReadyStore } from './store/index.js';
+import { buildStarterDeck, buildStarterSlides } from './store/seed.js';
 import type { DataStore } from './store/types.js';
 import {
   ADMIN_COOKIE_NAME,
   ADMIN_COOKIE_TTL_S,
+  USER_COOKIE_NAME,
+  USER_COOKIE_TTL_S,
+  hashPassword,
   signAdminCookie,
   signParticipantToken,
+  signUserCookie,
   verifyAdminCookie,
   verifyAdminPin,
   verifyParticipantToken,
+  verifyPassword,
+  verifyUserCookie,
 } from './tokens.js';
 
 const APP_VERSION = '0.1.0';
@@ -183,11 +200,99 @@ function checkAdmin(req: Request): {
   };
 }
 
-function requireAdmin(req: Request): void {
-  const status = checkAdmin(req);
-  if (!status.isAdmin) {
-    throw new AppError('UNAUTHORIZED', 'Admin authentication required');
+async function getAuthUser(req: Request, store: DataStore): Promise<UserAccount | null> {
+  const cookies = parseCookies(req);
+  const verified = verifyUserCookie(cookies[USER_COOKIE_NAME]);
+  if (!verified.valid) return null;
+  return store.getUserById(verified.uid);
+}
+
+async function requireAuth(req: Request, store: DataStore): Promise<UserAccount> {
+  const user = await getAuthUser(req, store);
+  if (!user) {
+    throw new AppError('UNAUTHORIZED', 'Authentication required');
   }
+  return user;
+}
+
+async function requireDeckAccess(
+  store: DataStore,
+  deckId: string,
+  userId: string,
+  ownerOnly = false,
+): Promise<{ deck: Deck; isOwner: boolean }> {
+  const deck = await store.getDeck(deckId);
+  if (!deck) {
+    throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+  }
+  const isOwner = deck.ownerId === userId;
+  const isCollab = deck.collaborators.some((c) => c.userId === userId);
+  if (!isOwner && !isCollab) {
+    throw new AppError('FORBIDDEN', 'You do not have access to this project');
+  }
+  if (ownerOnly && !isOwner) {
+    throw new AppError('FORBIDDEN', 'Only the project owner can perform this action');
+  }
+  return { deck, isOwner };
+}
+
+async function logProjectAction(
+  store: DataStore,
+  deckId: string,
+  user: UserAccount,
+  action: string,
+  detail: string,
+): Promise<void> {
+  const entry: ProjectLogEntry = {
+    id: crypto.randomUUID(),
+    deckId,
+    userId: user.id,
+    userName: user.displayName,
+    action,
+    detail,
+    ts: Date.now(),
+  };
+  await store.appendProjectLog(entry);
+}
+
+async function deriveUniqueUsername(email: string, store: DataStore): Promise<string> {
+  const local = email.split('@')[0] ?? 'user';
+  let base = local
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  if (base.length < 3) {
+    base = `${base || 'user'}123`.slice(0, 8);
+  }
+  base = base.slice(0, 18).replace(/[^a-z0-9]+$/g, '');
+  if (base.length < 3) base = 'user01';
+
+  const existing = await store.findUserByIdentifier(base);
+  if (!existing) return base;
+
+  for (let i = 0; i < 10; i++) {
+    const suffix = crypto.randomBytes(2).toString('hex');
+    const candidate = `${base.slice(0, 19)}${suffix}`;
+    const hit = await store.findUserByIdentifier(candidate);
+    if (!hit) return candidate;
+  }
+  return `${base.slice(0, 12)}${Date.now().toString(36)}`;
+}
+
+function setUserCookie(req: Request, res: Response, userId: string): void {
+  const token = signUserCookie(userId);
+  const secureFlag = process.env.VERCEL || req.secure ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${USER_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${USER_COOKIE_TTL_S}${secureFlag}`,
+  );
+}
+
+function clearUserCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${USER_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+  );
 }
 
 function parseExpectedVersion(req: Request): number | undefined {
@@ -309,8 +414,7 @@ function createDefaultSlide(type: 'wordcloud' | 'multiple_choice', question?: st
 }
 
 async function allocateUniqueRoomCode(store: DataStore): Promise<string> {
-  const summaries = await store.listDecks();
-  const existing = new Set(summaries.map((d) => d.roomCode));
+  const existing = await store.allRoomCodes();
   return generateRoomCode(existing);
 }
 
@@ -366,8 +470,9 @@ export function createApp(): express.Express {
 
   app.get(
     '/api/server-info',
-    ah(async (_req, res) => {
+    ah(async (req, res) => {
       const store = await getReadyStore();
+      await requireAuth(req, store);
       const port = Number(process.env.PORT) || 3000;
       const lan = detectLanInfo(port);
       const serverless = Boolean(process.env.VERCEL);
@@ -387,6 +492,136 @@ export function createApp(): express.Express {
         serverless,
         ...(storageWarning ? { storageWarning } : {}),
       };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    }),
+  );
+
+  // ───────────────────────────── User Auth & Directory ─────────────────────────────
+  app.get(
+    '/api/auth/me',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await getAuthUser(req, store);
+      const body: AuthMeResponse = { ok: true, user };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    }),
+  );
+
+  app.post(
+    '/api/auth/signup',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const body = (req.body ?? {}) as {
+        email?: unknown;
+        username?: unknown;
+        displayName?: unknown;
+        password?: unknown;
+      };
+
+      const emailCheck = validateEmail(body.email);
+      if (!emailCheck.ok) {
+        throw new AppError(emailCheck.code, emailCheck.message, { field: emailCheck.field });
+      }
+      const nameCheck = validateDisplayName(body.displayName);
+      if (!nameCheck.ok) {
+        throw new AppError(nameCheck.code, nameCheck.message, { field: nameCheck.field });
+      }
+      const passCheck = validatePassword(body.password);
+      if (!passCheck.ok) {
+        throw new AppError(passCheck.code, passCheck.message, { field: passCheck.field });
+      }
+
+      let username: string;
+      if (typeof body.username === 'string' && body.username.trim() !== '') {
+        const uCheck = validateUsername(body.username);
+        if (!uCheck.ok) {
+          throw new AppError(uCheck.code, uCheck.message, { field: uCheck.field });
+        }
+        username = uCheck.value;
+      } else {
+        username = await deriveUniqueUsername(emailCheck.value, store);
+      }
+
+      const now = Date.now();
+      const user = await store.createUser({
+        id: crypto.randomUUID(),
+        email: emailCheck.value,
+        username,
+        displayName: nameCheck.value,
+        passwordHash: hashPassword(passCheck.value),
+        createdAt: now,
+      });
+
+      const existingCodes = await store.allRoomCodes();
+      const starter = buildStarterDeck({
+        ownerId: user.id,
+        ownerName: user.displayName,
+        existingCodes,
+      });
+      await store.saveDeck(starter);
+      await logProjectAction(store, starter.id, user, 'project_created', starter.title);
+
+      setUserCookie(req, res, user.id);
+      res.status(201).json({ ok: true, user });
+    }),
+  );
+
+  app.post(
+    '/api/auth/login',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`userlogin:${ip}`, 20, 60);
+        if (!rate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many login attempts', {
+            retryAfterS: rate.retryAfterS,
+          });
+        }
+      }
+
+      const body = (req.body ?? {}) as { identifier?: unknown; password?: unknown };
+      if (
+        typeof body.identifier !== 'string' ||
+        !body.identifier.trim() ||
+        typeof body.password !== 'string' ||
+        !body.password
+      ) {
+        throw new AppError('INVALID_CREDENTIALS', 'Invalid email/username or password');
+      }
+
+      const stored = await store.findUserByIdentifier(body.identifier);
+      if (!stored || !verifyPassword(body.password, stored.passwordHash)) {
+        throw new AppError('INVALID_CREDENTIALS', 'Invalid email/username or password');
+      }
+
+      const user: UserAccount = {
+        id: stored.id,
+        username: stored.username,
+        email: stored.email,
+        displayName: stored.displayName,
+        createdAt: stored.createdAt,
+      };
+      setUserCookie(req, res, user.id);
+      res.json({ ok: true, user });
+    }),
+  );
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearUserCookie(res);
+    res.json({ ok: true });
+  });
+
+  app.get(
+    '/api/users/search',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      await requireAuth(req, store);
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const users = await store.searchUsers(q, 10);
+      const body: UserSearchResponse = { ok: true, users };
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
     }),
@@ -464,9 +699,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const decks = await store.listDecks();
+      const user = await requireAuth(req, store);
+      const decks = await store.listDecks(user.id);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, decks });
     }),
@@ -475,9 +710,10 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const rawTitle = (req.body as { title?: unknown } | undefined)?.title;
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as { title?: unknown; withStarterSlides?: unknown };
+      const rawTitle = body.title;
       let title = 'Untitled Presentation';
       if (rawTitle !== undefined && String(rawTitle).trim() !== '') {
         const check = validateDeckTitle(rawTitle);
@@ -488,15 +724,21 @@ export function createApp(): express.Express {
       const now = Date.now();
       const sessionId = crypto.randomUUID();
       const roomCode = await allocateUniqueRoomCode(store);
+      const withStarterSlides = body.withStarterSlides === true;
+      const slides = withStarterSlides ? buildStarterSlides(now) : [];
+
       const deck: Deck = {
         id: crypto.randomUUID(),
         title,
         roomCode,
-        slides: [],
+        ownerId: user.id,
+        ownerName: user.displayName,
+        collaborators: [],
+        slides,
         settings: { ...DEFAULT_DECK_SETTINGS },
         live: {
           isLive: false,
-          activeSlideId: null,
+          activeSlideId: slides[0]?.id ?? null,
           stateVersion: 1,
           startedAt: null,
           slideActivatedAt: null,
@@ -515,6 +757,7 @@ export function createApp(): express.Express {
         updatedAt: now,
       };
       const saved = await store.saveDeck(deck);
+      await logProjectAction(store, saved.id, user, 'project_created', saved.title);
       res.status(201).json({ ok: true, deck: saved });
     }),
   );
@@ -522,14 +765,13 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/by-code/:code',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
+      const user = await requireAuth(req, store);
       const code = parseRoomCode(req.params.code ?? '');
       if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
       const deckId = await store.getDeckIdByCode(code);
       if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
-      const deck = await store.getDeck(deckId);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const { deck } = await requireDeckAccess(store, deckId, user.id);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, deck });
     }),
@@ -538,10 +780,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, deck });
     }),
@@ -550,10 +791,9 @@ export function createApp(): express.Express {
   app.patch(
     '/api/decks/:deckId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const expectedVersion = parseExpectedVersion(req);
       const body = (req.body ?? {}) as { title?: unknown; settings?: unknown };
@@ -592,6 +832,13 @@ export function createApp(): express.Express {
       }
 
       const saved = await store.saveDeck(deck, expectedVersion);
+      await logProjectAction(
+        store,
+        saved.id,
+        user,
+        'project_updated',
+        body.title !== undefined ? saved.title : 'Updated settings',
+      );
       res.json({ ok: true, deck: saved });
     }),
   );
@@ -599,10 +846,9 @@ export function createApp(): express.Express {
   app.delete(
     '/api/decks/:deckId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id, true);
       await store.deleteDeck(deck.id);
       res.json({ ok: true });
     }),
@@ -611,10 +857,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/duplicate',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const source = await store.getDeck(req.params.deckId!);
-      if (!source) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck: source } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const now = Date.now();
       const newSessionId = crypto.randomUUID();
@@ -647,6 +892,9 @@ export function createApp(): express.Express {
         id: crypto.randomUUID(),
         title: `${source.title} (Copy)`.slice(0, LIMITS.deckTitleMax),
         roomCode,
+        ownerId: user.id,
+        ownerName: user.displayName,
+        collaborators: [],
         slides: clonedSlides,
         settings: { ...source.settings },
         live: {
@@ -671,17 +919,121 @@ export function createApp(): express.Express {
       };
 
       const saved = await store.saveDeck(copy);
+      await logProjectAction(store, saved.id, user, 'project_created', saved.title);
       res.status(201).json({ ok: true, deck: saved });
+    }),
+  );
+
+  // ───────────────────────────── Collaborators & Logs ─────────────────────────────
+  app.post(
+    '/api/decks/:deckId/collaborators',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+
+      const identifier = (req.body as { identifier?: unknown } | undefined)?.identifier;
+      if (typeof identifier !== 'string' || !identifier.trim()) {
+        throw new AppError('VALIDATION_FAILED', 'Email or username is required', {
+          field: 'identifier',
+        });
+      }
+
+      const target = await store.findUserByIdentifier(identifier);
+      if (!target) {
+        throw new AppError(
+          'USER_NOT_FOUND',
+          'ไม่พบบัญชีสมาชิกนี้ในระบบ กรุณาสมัครสมาชิกก่อน',
+          { field: 'identifier' },
+        );
+      }
+
+      if (
+        target.id === deck.ownerId ||
+        deck.collaborators.some((c) => c.userId === target.id)
+      ) {
+        throw new AppError('ALREADY_COLLABORATOR', 'ผู้ใช้นี้เป็นสมาชิกในโปรเจกต์นี้แล้ว', {
+          field: 'identifier',
+        });
+      }
+
+      const collab: ProjectCollaborator = {
+        userId: target.id,
+        username: target.username,
+        email: target.email,
+        displayName: target.displayName,
+        role: 'editor',
+        addedAt: Date.now(),
+        addedBy: user.id,
+      };
+      deck.collaborators.push(collab);
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+
+      const saved = await store.saveDeck(deck);
+      await logProjectAction(
+        store,
+        saved.id,
+        user,
+        'collaborator_added',
+        `${target.displayName} (@${target.username})`,
+      );
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.delete(
+    '/api/decks/:deckId/collaborators/:userId',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const { deck, isOwner } = await requireDeckAccess(store, req.params.deckId!, user.id);
+
+      const targetUserId = req.params.userId!;
+      if (!isOwner && targetUserId !== user.id) {
+        throw new AppError('FORBIDDEN', 'Only the owner can remove other collaborators');
+      }
+
+      const idx = deck.collaborators.findIndex((c) => c.userId === targetUserId);
+      if (idx < 0) {
+        throw new AppError('USER_NOT_FOUND', 'Collaborator not found in this project');
+      }
+
+      const [removed] = deck.collaborators.splice(idx, 1);
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+
+      const saved = await store.saveDeck(deck);
+      await logProjectAction(
+        store,
+        saved.id,
+        user,
+        'collaborator_removed',
+        `${removed!.displayName} (@${removed!.username})`,
+      );
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/logs',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+      const logs = await store.getProjectLogs(deck.id, 200);
+      const body: ProjectLogsResponse = { ok: true, logs };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
     }),
   );
 
   app.post(
     '/api/decks/:deckId/slides',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
       if (deck.slides.length >= LIMITS.maxSlidesPerDeck) {
         throw new AppError(
           'VALIDATION_FAILED',
@@ -733,6 +1085,7 @@ export function createApp(): express.Express {
       deck.live.stateVersion += 1;
 
       const saved = await store.saveDeck(deck, expectedVersion);
+      await logProjectAction(store, saved.id, user, 'slide_added', slide.question);
       res.status(201).json({ ok: true, deck: saved, slideId: slide.id });
     }),
   );
@@ -740,10 +1093,9 @@ export function createApp(): express.Express {
   app.patch(
     '/api/decks/:deckId/slides/:slideId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slideIdx = deck.slides.findIndex((s) => s.id === req.params.slideId);
       if (slideIdx < 0) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
@@ -816,6 +1168,7 @@ export function createApp(): express.Express {
       }
 
       const saved = await store.saveDeck(deck, expectedVersion);
+      await logProjectAction(store, saved.id, user, 'slide_updated', slide.question);
       res.json({ ok: true, deck: saved });
     }),
   );
@@ -823,16 +1176,16 @@ export function createApp(): express.Express {
   app.delete(
     '/api/decks/:deckId/slides/:slideId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const idx = deck.slides.findIndex((s) => s.id === req.params.slideId);
       if (idx < 0) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
 
       const expectedVersion = parseExpectedVersion(req);
-      const removedId = deck.slides[idx]!.id;
+      const removed = deck.slides[idx]!;
+      const removedId = removed.id;
       deck.slides.splice(idx, 1);
 
       if (deck.live.activeSlideId === removedId) {
@@ -846,6 +1199,7 @@ export function createApp(): express.Express {
       deck.live.stateVersion += 1;
 
       const saved = await store.saveDeck(deck, expectedVersion);
+      await logProjectAction(store, saved.id, user, 'slide_deleted', removed.question);
       res.json({ ok: true, deck: saved });
     }),
   );
@@ -853,10 +1207,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/slides/:slideId/duplicate',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
       if (deck.slides.length >= LIMITS.maxSlidesPerDeck) {
         throw new AppError(
           'VALIDATION_FAILED',
@@ -897,6 +1250,7 @@ export function createApp(): express.Express {
       deck.live.stateVersion += 1;
 
       const saved = await store.saveDeck(deck, expectedVersion);
+      await logProjectAction(store, saved.id, user, 'slide_added', clone.question);
       res.status(201).json({ ok: true, deck: saved, slideId: clone.id });
     }),
   );
@@ -904,10 +1258,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/slides/reorder',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const expectedVersion = parseExpectedVersion(req);
       const slideIds = (req.body as { slideIds?: unknown } | undefined)?.slideIds;
@@ -946,10 +1299,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/live/start',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slideId = (req.body as { slideId?: unknown } | undefined)?.slideId;
       let targetSlideId = deck.live.activeSlideId ?? deck.slides[0]?.id ?? null;
@@ -960,6 +1312,7 @@ export function createApp(): express.Express {
       }
 
       const now = Date.now();
+      const wasLive = deck.live.isLive;
       const changed = !deck.live.isLive || deck.live.activeSlideId !== targetSlideId;
       deck.live.isLive = true;
       deck.live.activeSlideId = targetSlideId;
@@ -974,6 +1327,9 @@ export function createApp(): express.Express {
       }
 
       const saved = await store.saveDeck(deck);
+      if (!wasLive) {
+        await logProjectAction(store, saved.id, user, 'live_started', saved.roomCode);
+      }
       res.json({ ok: true, live: saved.live });
     }),
   );
@@ -981,11 +1337,11 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/live/stop',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
+      const wasLive = deck.live.isLive;
       if (deck.live.isLive) {
         deck.live.isLive = false;
         deck.live.stateVersion += 1;
@@ -993,6 +1349,9 @@ export function createApp(): express.Express {
         deck.updatedAt = Date.now();
       }
       const saved = await store.saveDeck(deck);
+      if (wasLive) {
+        await logProjectAction(store, saved.id, user, 'live_stopped', saved.roomCode);
+      }
       res.json({ ok: true, live: saved.live });
     }),
   );
@@ -1000,10 +1359,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/live/state',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const body = (req.body ?? {}) as {
         activeSlideId?: unknown;
@@ -1073,9 +1431,11 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/live',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
+      const user = await requireAuth(req, store);
       const deckId = req.params.deckId!;
+      const { deck: checkedDeck } = await requireDeckAccess(store, deckId, user.id);
+
       const lastVParam = req.query.v;
       const lastV =
         typeof lastVParam === 'string' && /^\d+$/.test(lastVParam)
@@ -1083,11 +1443,6 @@ export function createApp(): express.Express {
           : null;
 
       const currentVersion = await store.getVersion(deckId);
-      if (currentVersion === 0) {
-        const exists = await store.getDeck(deckId);
-        if (!exists) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
-      }
-
       res.setHeader('Cache-Control', 'no-store');
       const onlineParticipants = await getCachedOnlineCount(store, deckId);
 
@@ -1102,8 +1457,7 @@ export function createApp(): express.Express {
         return;
       }
 
-      const deck = await store.getDeck(deckId);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const deck = checkedDeck;
 
       const includeAllSlides = req.query.slides === 'all';
       const targetSlides = includeAllSlides
@@ -1144,10 +1498,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/results',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const sessionId =
         typeof req.query.sessionId === 'string' && req.query.sessionId
@@ -1167,10 +1520,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/results/summary',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const sessionId =
         typeof req.query.sessionId === 'string' && req.query.sessionId
@@ -1199,10 +1551,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/responses',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const sessionId =
         typeof req.query.sessionId === 'string' && req.query.sessionId
@@ -1238,10 +1589,9 @@ export function createApp(): express.Express {
   app.delete(
     '/api/decks/:deckId/responses/:submissionId',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const sessionId =
         typeof req.query.sessionId === 'string' && req.query.sessionId
@@ -1264,15 +1614,15 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/slides/:slideId/reset',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slide = deck.slides.find((s) => s.id === req.params.slideId);
       if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
 
       const aggregate = await store.resetSlide(deck.id, deck.activeSessionId, slide);
+      await logProjectAction(store, deck.id, user, 'results_reset', slide.question);
       res.json({ ok: true, aggregate });
     }),
   );
@@ -1280,10 +1630,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/slides/:slideId/words/:key/respondents',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slide = deck.slides.find((s) => s.id === req.params.slideId);
       if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
@@ -1307,10 +1656,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/slides/:slideId/demo',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slide = deck.slides.find((s) => s.id === req.params.slideId);
       if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
@@ -1393,10 +1741,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/sessions',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const stats = await store.getSessionStats(
         deck.id,
@@ -1415,10 +1762,9 @@ export function createApp(): express.Express {
   app.post(
     '/api/decks/:deckId/sessions',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const now = Date.now();
       for (const s of deck.sessions) {
@@ -1449,6 +1795,7 @@ export function createApp(): express.Express {
       }
 
       const saved = await store.saveDeck(deck);
+      await logProjectAction(store, saved.id, user, 'results_reset', `New ${session.label}`);
       res.status(201).json({ ok: true, session, deck: saved });
     }),
   );
@@ -1456,10 +1803,9 @@ export function createApp(): express.Express {
   app.get(
     '/api/decks/:deckId/export.csv',
     ah(async (req, res) => {
-      requireAdmin(req);
       const store = await getReadyStore();
-      const deck = await store.getDeck(req.params.deckId!);
-      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const sessionId =
         typeof req.query.sessionId === 'string' &&
@@ -1530,6 +1876,7 @@ export function createApp(): express.Express {
       });
 
       const filename = buildCsvFilename(deck.title);
+      await logProjectAction(store, deck.id, user, 'results_exported', `CSV (${kind})`);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',

@@ -36,7 +36,7 @@ export function BrandLogo({
       </svg>
       {showWordmark && (
         <span lang="en" style={{ fontFamily: 'var(--font-num)' }}>
-          MentiLive
+          DEN TLIVE
         </span>
       )}
     </span>

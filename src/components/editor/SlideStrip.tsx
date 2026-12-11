@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   MoreHorizontal,
@@ -35,6 +36,13 @@ interface SlideStripProps {
   onFocusCanvasTitle?: () => void;
 }
 
+interface MenuAnchor {
+  slideId: SlideId;
+  idx: number;
+  left: number;
+  top: number;
+}
+
 function getSlideResponseCount(slide: Slide, agg?: SlideAggregate): number {
   if (!agg) return 0;
   if (slide.type === 'wordcloud' && agg.type === 'wordcloud') {
@@ -62,9 +70,41 @@ export function SlideStrip({
   onReorderSlides,
   onFocusCanvasTitle,
 }: SlideStripProps) {
-  const [menuSlideId, setMenuSlideId] = useState<SlideId | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   const [dragId, setDragId] = useState<SlideId | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuAnchor) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (menuRef.current && target && !menuRef.current.contains(target)) {
+        if (target.closest('[data-slide-menu-trigger="true"]')) return;
+        setMenuAnchor(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuAnchor(null);
+      }
+    };
+    const onScrollOrResize = () => {
+      setMenuAnchor(null);
+    };
+
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [menuAnchor]);
 
   const moveSlide = (idx: number, delta: -1 | 1) => {
     const target = idx + delta;
@@ -97,6 +137,25 @@ export function SlideStrip({
       e.preventDefault();
       onFocusCanvasTitle?.();
     }
+  };
+
+  const openMenuFor = (slideId: SlideId, idx: number, triggerEl: HTMLElement) => {
+    if (menuAnchor?.slideId === slideId) {
+      setMenuAnchor(null);
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const menuWidth = 152;
+    const menuHeight = 160;
+    const left = Math.min(
+      Math.max(8, rect.right + 6),
+      window.innerWidth - menuWidth - 8,
+    );
+    const top = Math.min(
+      Math.max(8, rect.top),
+      window.innerHeight - menuHeight - 8,
+    );
+    setMenuAnchor({ slideId, idx, left, top });
   };
 
   return (
@@ -181,7 +240,7 @@ export function SlideStrip({
                   aria-selected={isSelected}
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => {
-                    setMenuSlideId(null);
+                    setMenuAnchor(null);
                     onSelectSlide(slide.id);
                   }}
                   onKeyDown={(e) => handleOptionKeyDown(idx, slide, e)}
@@ -237,77 +296,24 @@ export function SlideStrip({
                   </span>
                 )}
 
-                {/* Kebab button */}
+                {/* Kebab button — visible when selected or hovered */}
                 <button
                   type="button"
+                  data-slide-menu-trigger="true"
                   aria-label={`ตัวเลือกสไลด์ ${idx + 1}`}
+                  aria-expanded={menuAnchor?.slideId === slide.id}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setMenuSlideId((curr) => (curr === slide.id ? null : slide.id));
+                    openMenuFor(slide.id, idx, e.currentTarget);
                   }}
-                  className="hidden group-hover:inline-flex focus-visible:inline-flex absolute -top-1 -right-1 w-5 h-5 rounded-full bg-white shadow-[var(--shadow-1)] items-center justify-center text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)] cursor-pointer"
+                  className={`${
+                    isSelected || menuAnchor?.slideId === slide.id
+                      ? 'inline-flex'
+                      : 'hidden group-hover:inline-flex focus-visible:inline-flex'
+                  } absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-white shadow-[var(--shadow-1)] border border-[var(--ml-divider)] items-center justify-center text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)] cursor-pointer z-10`}
                 >
                   <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-
-                {menuSlideId === slide.id && (
-                  <div
-                    role="menu"
-                    className="absolute left-full top-0 ml-1 z-[var(--z-popover)] w-36 rounded-xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-1 text-xs"
-                    onMouseLeave={() => setMenuSlideId(null)}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuSlideId(null);
-                        onDuplicateSlide(slide.id);
-                      }}
-                      className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2 cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      ทำสำเนา
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={idx === 0}
-                      onClick={() => {
-                        setMenuSlideId(null);
-                        moveSlide(idx, -1);
-                      }}
-                      className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 flex items-center gap-2 cursor-pointer"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
-                      ย้ายขึ้น
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={idx === slides.length - 1}
-                      onClick={() => {
-                        setMenuSlideId(null);
-                        moveSlide(idx, 1);
-                      }}
-                      className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 flex items-center gap-2 cursor-pointer"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
-                      ย้ายลง
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuSlideId(null);
-                        onDeleteSlide(slide.id);
-                      }}
-                      className="w-full px-3 py-2 text-left hover:bg-[var(--ml-danger-soft)] text-[var(--ml-danger)] flex items-center gap-2 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      ลบสไลด์
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           );
@@ -331,6 +337,80 @@ export function SlideStrip({
           <span className="sr-only">มุมมองตารางสไลด์</span>
         </button>
       </div>
+
+      {/* Portal-rendered menu so overflow-y-auto on the strip never clips it */}
+      {menuAnchor &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={`เมนูสไลด์ ${menuAnchor.idx + 1}`}
+            style={{
+              position: 'fixed',
+              left: `${menuAnchor.left}px`,
+              top: `${menuAnchor.top}px`,
+              zIndex: 60,
+            }}
+            className="w-38 rounded-xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-1 text-xs"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const id = menuAnchor.slideId;
+                setMenuAnchor(null);
+                onDuplicateSlide(id);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              ทำสำเนา
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={menuAnchor.idx === 0}
+              onClick={() => {
+                const idx = menuAnchor.idx;
+                setMenuAnchor(null);
+                moveSlide(idx, -1);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+              ย้ายขึ้น
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={menuAnchor.idx >= slides.length - 1}
+              onClick={() => {
+                const idx = menuAnchor.idx;
+                setMenuAnchor(null);
+                moveSlide(idx, 1);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+              ย้ายลง
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const id = menuAnchor.slideId;
+                setMenuAnchor(null);
+                onDeleteSlide(id);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-[var(--ml-danger-soft)] text-[var(--ml-danger)] flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ลบสไลด์
+            </button>
+          </div>,
+          document.body,
+        )}
     </nav>
   );
 }

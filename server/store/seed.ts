@@ -6,18 +6,11 @@ import {
   DEFAULT_WORDCLOUD_SETTINGS,
 } from '../../shared/constants.js';
 import { generateRoomCode } from '../../shared/roomCode.js';
-import type { Deck, MultipleChoiceSlide, WordCloudSlide } from '../../shared/types.js';
+import type { Deck, MultipleChoiceSlide, UserId, WordCloudSlide } from '../../shared/types.js';
 
-export function buildStarterDeck(existingCodes?: ReadonlySet<string>): Deck {
-  const now = Date.now();
-  const deckId = crypto.randomUUID();
-  const sessionId = crypto.randomUUID();
-  const slide1Id = crypto.randomUUID();
-  const slide2Id = crypto.randomUUID();
-  const roomCode = generateRoomCode(existingCodes);
-
+export function buildStarterSlides(now = Date.now()): [WordCloudSlide, MultipleChoiceSlide] {
   const slide1: WordCloudSlide = {
-    id: slide1Id,
+    id: crypto.randomUUID(),
     type: 'wordcloud',
     question: 'รู้สึกอย่างไรที่ได้เข้าร่วมกิจกรรม DENT CMU OPEN HOUSE บอกกันหน่อยนะ :)',
     state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
@@ -31,7 +24,7 @@ export function buildStarterDeck(existingCodes?: ReadonlySet<string>): Deck {
   };
 
   const slide2: MultipleChoiceSlide = {
-    id: slide2Id,
+    id: crypto.randomUUID(),
     type: 'multiple_choice',
     question: 'กิจกรรมไหนที่คุณประทับใจมากที่สุด?',
     state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
@@ -46,15 +39,33 @@ export function buildStarterDeck(existingCodes?: ReadonlySet<string>): Deck {
     updatedAt: now,
   };
 
+  return [slide1, slide2];
+}
+
+export function buildStarterDeck(params: {
+  ownerId: UserId;
+  ownerName: string;
+  title?: string;
+  existingCodes?: ReadonlySet<string>;
+}): Deck {
+  const now = Date.now();
+  const deckId = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const [slide1, slide2] = buildStarterSlides(now);
+  const roomCode = generateRoomCode(params.existingCodes);
+
   return {
     id: deckId,
-    title: 'DENT CMU OPEN HOUSE',
+    title: params.title || 'DENT CMU OPEN HOUSE',
     roomCode,
+    ownerId: params.ownerId,
+    ownerName: params.ownerName,
+    collaborators: [],
     slides: [slide1, slide2],
     settings: { ...DEFAULT_DECK_SETTINGS },
     live: {
       isLive: true,
-      activeSlideId: slide1Id,
+      activeSlideId: slide1.id,
       stateVersion: 1,
       startedAt: now,
       slideActivatedAt: now,

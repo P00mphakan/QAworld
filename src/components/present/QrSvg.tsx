@@ -14,7 +14,7 @@ interface QrSvgProps {
 export function QrSvg({ value, className = '', label }: QrSvgProps) {
   const { size, pathD } = useMemo(() => {
     try {
-      const qr = QRCode.create(value || 'https://mentilive', {
+      const qr = QRCode.create(value || 'https://dentlive', {
         errorCorrectionLevel: 'M',
       });
       const n = qr.modules.size;

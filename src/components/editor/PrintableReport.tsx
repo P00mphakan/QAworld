@@ -19,7 +19,7 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
   return (
     <div className="print-only-report p-2 text-[var(--ml-ink)]">
       <div className="border-b border-[var(--ml-divider)] pb-4 mb-6">
-        <div className="text-xs text-[var(--ml-muted)]">MentiLive Results Report</div>
+        <div className="text-xs text-[var(--ml-muted)]">DEN TLIVE Results Report</div>
         <h1 className="text-2xl font-bold m-0 mt-1">{deck.title}</h1>
         <div className="text-xs text-[var(--ml-ink-2)] mt-1 tabular-nums">
           รหัสห้อง {formatRoomCode(deck.roomCode)} · ผู้เข้าร่วม {formatCount(summary.totalParticipants)}{' '}

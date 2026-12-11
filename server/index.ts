@@ -45,7 +45,7 @@ async function main(): Promise<void> {
     const lan = detectLanInfo(PORT);
     const pinEnabled = Boolean(process.env.ADMIN_PIN?.trim());
     console.log('');
-    console.log('MentiLive ready');
+    console.log('DEN TLIVE ready');
     console.log(`  Local:    http://localhost:${PORT}`);
     if (lan.preferredBaseUrl) {
       console.log(`  Network:  ${lan.preferredBaseUrl}   <- phones use this (QR)`);

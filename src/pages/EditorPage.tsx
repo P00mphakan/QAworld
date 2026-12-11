@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeft,
   ChevronDown,
   Copy,
   Check,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Loader2,
   SlidersHorizontal,
+  Share2,
 } from 'lucide-react';
 import { POLL_INTERVALS } from '../../shared/constants.js';
 import { formatRoomCode } from '../../shared/roomCode.js';
@@ -31,6 +33,7 @@ import type {
   WordCloudAggregate,
 } from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
+import { useAuth } from '../lib/auth.js';
 import { copyToClipboard, formatCount } from '../lib/format.js';
 import { buildJoinUrl, isLoopbackHost, resolveJoinBaseUrl } from '../lib/serverInfo.js';
 import { BrandLogo } from '../components/ui/BrandLogo.js';
@@ -43,12 +46,15 @@ import { DeckListDialog } from '../components/editor/DeckListDialog.js';
 import { ResultsView } from '../components/editor/ResultsView.js';
 import { ExportDialog } from '../components/editor/ExportDialog.js';
 import { PrintableReport } from '../components/editor/PrintableReport.js';
+import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
 
 type SaveStatus = 'saved' | 'saving' | 'error';
 
 export default function EditorPage() {
   const { deckId: paramDeckId } = useParams<{ deckId?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { clearUser } = useAuth();
 
   const [deck, setDeck] = useState<Deck | null>(null);
   const [decksList, setDecksList] = useState<DeckSummary[]>([]);
@@ -61,7 +67,10 @@ export default function EditorPage() {
   const [loading, setLoading] = useState(true);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
 
-  const [editorMode, setEditorMode] = useState<'create' | 'results'>('create');
+  const [editorMode, setEditorMode] = useState<'create' | 'results'>(() =>
+    searchParams.get('tab') === 'results' ? 'results' : 'create',
+  );
+  const [collabOpen, setCollabOpen] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [deckListOpen, setDeckListOpen] = useState(false);
@@ -118,7 +127,24 @@ export default function EditorPage() {
     }
   }, []);
 
-  // Bootstrap deck on / or /edit/:deckId
+  // Sync tab query param (?tab=results)
+  useEffect(() => {
+    setEditorMode(searchParams.get('tab') === 'results' ? 'results' : 'create');
+  }, [searchParams]);
+
+  const switchEditorMode = useCallback(
+    (mode: 'create' | 'results') => {
+      setEditorMode(mode);
+      if (mode === 'results') {
+        setSearchParams({ tab: 'results' }, { replace: true });
+      } else {
+        setSearchParams({}, { replace: true });
+      }
+    },
+    [setSearchParams],
+  );
+
+  // Bootstrap deck on /edit/:deckId
   useEffect(() => {
     let cancelled = false;
 
@@ -135,14 +161,7 @@ export default function EditorPage() {
 
         let targetId = paramDeckId;
         if (!targetId) {
-          if (listRes.decks.length > 0) {
-            targetId = listRes.decks[0]!.id;
-            navigate(`/edit/${targetId}`, { replace: true });
-            return;
-          }
-          const created = await api.createDeck({ title: 'งานนำเสนอใหม่ · Untitled' });
-          if (cancelled) return;
-          navigate(`/edit/${created.deck.id}`, { replace: true });
+          navigate('/', { replace: true });
           return;
         }
 
@@ -164,12 +183,10 @@ export default function EditorPage() {
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
-          navigate(`/admin-login?next=${encodeURIComponent(window.location.pathname)}`, {
-            replace: true,
-          });
+          clearUser();
           return;
         }
-        if (err instanceof ApiError && err.code === 'DECK_NOT_FOUND' && paramDeckId) {
+        if (err instanceof ApiError && (err.code === 'DECK_NOT_FOUND' || err.status === 403) && paramDeckId) {
           navigate('/', { replace: true });
           return;
         }
@@ -181,7 +198,7 @@ export default function EditorPage() {
     return () => {
       cancelled = true;
     };
-  }, [paramDeckId, navigate]);
+  }, [paramDeckId, navigate, clearUser]);
 
   // Presenter polling (all slides)
   useEffect(() => {
@@ -542,7 +559,7 @@ export default function EditorPage() {
   const handlePresent = useCallback(() => {
     if (!deck) return;
     const url = `/present/${deck.roomCode}?slide=${Math.max(0, selectedIndex)}`;
-    window.open(url, 'mentilive-present');
+    window.open(url, 'dentlive-present');
   }, [deck, selectedIndex]);
 
   // Global Editor Shortcuts (⌘/Ctrl+M, ⌘/Ctrl+Enter, ⌘/Ctrl+D, F6)
@@ -613,20 +630,25 @@ export default function EditorPage() {
 
         {/* Top Header (56px) */}
         <header className="h-14 shrink-0 bg-[var(--ml-canvas)] border-b border-[var(--ml-divider)] px-3 md:px-4 flex items-center justify-between gap-2 z-[var(--z-header)]">
-          {/* Left: Logo + Deck Title + Deck Switcher + Save indicator */}
+          {/* Left: Back to Home + Logo + Deck Title + Deck Switcher + Save indicator */}
           <div className="flex items-center gap-2 min-w-0">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                void refreshDecksList();
-                setDeckListOpen(true);
-              }}
-              aria-label="หน้าแรก MentiLive"
-              className="shrink-0 mr-1"
+            <Link
+              to="/"
+              title="กลับหน้าโปรเจกต์ทั้งหมด"
+              aria-label="โปรเจกต์ทั้งหมด"
+              className="h-8 px-2.5 rounded-full hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)] inline-flex items-center gap-1 no-underline shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">โปรเจกต์ทั้งหมด</span>
+            </Link>
+
+            <Link
+              to="/"
+              aria-label="หน้าแรก DEN TLIVE"
+              className="shrink-0 mr-0.5"
             >
               <BrandLogo size={26} showWordmark={false} />
-            </a>
+            </Link>
 
             <div className="flex items-center gap-0.5 min-w-0">
               <input
@@ -687,7 +709,7 @@ export default function EditorPage() {
               type="button"
               role="tab"
               aria-selected={editorMode === 'create'}
-              onClick={() => setEditorMode('create')}
+              onClick={() => switchEditorMode('create')}
               className={`h-8 px-4 rounded-full text-xs md:text-sm font-semibold transition-all cursor-pointer ${
                 editorMode === 'create'
                   ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
@@ -700,7 +722,7 @@ export default function EditorPage() {
               type="button"
               role="tab"
               aria-selected={editorMode === 'results'}
-              onClick={() => setEditorMode('results')}
+              onClick={() => switchEditorMode('results')}
               className={`h-8 px-4 rounded-full text-xs md:text-sm font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
                 editorMode === 'results'
                   ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
@@ -796,6 +818,16 @@ export default function EditorPage() {
 
             <button
               type="button"
+              onClick={() => setCollabOpen(true)}
+              title="แชร์และดูประวัติโปรเจกต์"
+              className="h-9 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Share2 className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
+              <span className="hidden lg:inline">แชร์ ({1 + deck.collaborators.length})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setExportOpen(true)}
               className="h-9 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -831,7 +863,7 @@ export default function EditorPage() {
           <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-[var(--ml-workspace)]">
             <button
               type="button"
-              onClick={() => setEditorMode('create')}
+              onClick={() => switchEditorMode('create')}
               className={`h-7 px-4 rounded-full text-xs font-semibold ${
                 editorMode === 'create' ? 'bg-white text-[var(--ml-ink)] shadow-xs' : 'text-[var(--ml-ink-2)]'
               }`}
@@ -840,7 +872,7 @@ export default function EditorPage() {
             </button>
             <button
               type="button"
-              onClick={() => setEditorMode('results')}
+              onClick={() => switchEditorMode('results')}
               className={`h-7 px-4 rounded-full text-xs font-semibold ${
                 editorMode === 'results' ? 'bg-white text-[var(--ml-ink)] shadow-xs' : 'text-[var(--ml-ink-2)]'
               }`}
@@ -1109,6 +1141,14 @@ export default function EditorPage() {
             const res = await api.getResultsSummary(deck.id).catch(() => null);
             if (res) setResultsSummary(res);
           }}
+        />
+
+        <CollaborateDialog
+          open={collabOpen}
+          deck={deck}
+          onClose={() => setCollabOpen(false)}
+          onDeckUpdated={(updated) => setDeck(updated)}
+          onNotify={(msg, tone) => showToast(msg, { tone })}
         />
 
         <ToastContainer toast={toast} onDismiss={() => setToast(null)} position="bottom" />

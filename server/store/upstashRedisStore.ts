@@ -11,6 +11,7 @@ import type {
   OptionId,
   Participant,
   ParticipantId,
+  ProjectLogEntry,
   RoomCode,
   SessionId,
   Slide,
@@ -19,14 +20,16 @@ import type {
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  UserAccount,
+  UserId,
   WordCloudAggregate,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
 import { computeSubmissionScore } from './scoring.js';
-import { buildStarterDeck } from './seed.js';
 import type {
   DataStore,
   SessionStats,
+  StoredUser,
   SubmissionQuery,
   SubmitCommand,
   SubmitOutcome,
@@ -39,6 +42,27 @@ interface UpstashResponse<T = unknown> {
   result?: T;
   error?: string;
 }
+
+const CREATE_USER_LUA = `
+local usersKey = KEYS[1]
+local emailKey = KEYS[2]
+local unameKey = KEYS[3]
+local uid = ARGV[1]
+local email = ARGV[2]
+local uname = ARGV[3]
+local userJson = ARGV[4]
+
+if redis.call('HEXISTS', emailKey, email) == 1 then
+  return cjson.encode({ err = 'EMAIL_TAKEN' })
+end
+if redis.call('HEXISTS', unameKey, uname) == 1 then
+  return cjson.encode({ err = 'USERNAME_TAKEN' })
+end
+redis.call('HSET', usersKey, uid, userJson)
+redis.call('HSET', emailKey, email, uid)
+redis.call('HSET', unameKey, uname, uid)
+return cjson.encode({ ok = true })
+`;
 
 const SAVE_DECK_LUA = `
 local deckKey = KEYS[1]
@@ -505,8 +529,6 @@ export class UpstashRedisStore implements DataStore {
   private readonly url: string;
   private readonly token: string;
   private readonly loadedShas = new Set<string>();
-  private seededChecked = false;
-  private seedPromise: Promise<void> | null = null;
 
   constructor(url: string, token: string) {
     this.url = url.replace(/\/+$/, '');
@@ -633,36 +655,118 @@ export class UpstashRedisStore implements DataStore {
   private kFeed(d: DeckId, s: SessionId): string {
     return `ml:feed:{${d}}:${s}`;
   }
-
-  async seedIfEmpty(): Promise<void> {
-    if (this.seededChecked) return;
-    if (!this.seedPromise) {
-      this.seedPromise = (async () => {
-        const count = await this.cmd<number>(['ZCARD', 'ml:decks']);
-        if (count === 0) {
-          const lock = await this.cmd<string | null>([
-            'SET',
-            'ml:seed_lock',
-            '1',
-            'NX',
-            'EX',
-            30,
-          ]);
-          if (lock === 'OK') {
-            const recheck = await this.cmd<number>(['ZCARD', 'ml:decks']);
-            if (recheck === 0) {
-              const starter = buildStarterDeck();
-              await this.saveDeck(starter);
-            }
-          }
-        }
-        this.seededChecked = true;
-      })();
-    }
-    await this.seedPromise;
+  private kLogs(d: DeckId): string {
+    return `ml:logs:{${d}}`;
+  }
+  private kUsers(): string {
+    return 'ml:users:{auth}';
+  }
+  private kEmailIdx(): string {
+    return 'ml:email_idx:{auth}';
+  }
+  private kUnameIdx(): string {
+    return 'ml:uname_idx:{auth}';
   }
 
-  async listDecks(): Promise<DeckSummary[]> {
+  private toPublicUser(u: StoredUser): UserAccount {
+    return {
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      displayName: u.displayName,
+      createdAt: u.createdAt,
+    };
+  }
+
+  async seedIfEmpty(): Promise<void> {
+    // Starter projects are created per-user on signup.
+  }
+
+  async createUser(user: StoredUser): Promise<UserAccount> {
+    const email = user.email.trim().toLowerCase();
+    const username = user.username.trim().toLowerCase();
+    const stored: StoredUser = { ...user, email, username };
+    const raw = await this.evalScript<string>(
+      CREATE_USER_LUA,
+      [this.kUsers(), this.kEmailIdx(), this.kUnameIdx()],
+      [stored.id, email, username, JSON.stringify(stored)],
+    );
+    const res = JSON.parse(raw) as { ok?: boolean; err?: string };
+    if (res.err === 'EMAIL_TAKEN') {
+      throw new AppError('EMAIL_TAKEN', 'This email is already registered', { field: 'email' });
+    }
+    if (res.err === 'USERNAME_TAKEN') {
+      throw new AppError('USERNAME_TAKEN', 'This username is already taken', {
+        field: 'username',
+      });
+    }
+    return this.toPublicUser(stored);
+  }
+
+  async getUserById(id: UserId): Promise<UserAccount | null> {
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), id]);
+    if (!raw) return null;
+    return this.toPublicUser(JSON.parse(raw) as StoredUser);
+  }
+
+  async findUserByIdentifier(identifier: string): Promise<StoredUser | null> {
+    const key = identifier.trim().toLowerCase();
+    if (!key) return null;
+    const [byEmail, byUname] = await this.pipeline([
+      ['HGET', this.kEmailIdx(), key],
+      ['HGET', this.kUnameIdx(), key],
+    ]);
+    const uid = (byEmail as string | null) || (byUname as string | null);
+    if (!uid) return null;
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), uid]);
+    return raw ? (JSON.parse(raw) as StoredUser) : null;
+  }
+
+  async searchUsers(query: string, limit = 10): Promise<UserAccount[]> {
+    const q = query.trim().toLowerCase();
+    const max = Math.max(1, Math.min(20, limit));
+    const kv = await this.cmd<string[]>(['HGETALL', this.kUsers()]);
+    const matches: UserAccount[] = [];
+    for (let i = 1; i < kv.length; i += 2) {
+      const raw = kv[i];
+      if (!raw) continue;
+      try {
+        const u = JSON.parse(raw) as StoredUser;
+        if (
+          !q ||
+          u.email.toLowerCase().includes(q) ||
+          u.username.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q)
+        ) {
+          matches.push(this.toPublicUser(u));
+          if (matches.length >= max) break;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return matches;
+  }
+
+  async allRoomCodes(): Promise<Set<RoomCode>> {
+    const ids = await this.cmd<string[]>(['ZREVRANGE', 'ml:decks', 0, -1]);
+    if (!ids || ids.length === 0) return new Set();
+    const raws = await this.pipeline(ids.map((id) => ['GET', this.kDeck(id)]));
+    const codes = new Set<RoomCode>();
+    for (const raw of raws) {
+      if (typeof raw === 'string' && raw) {
+        try {
+          const d = JSON.parse(raw) as Deck;
+          if (d.roomCode) codes.add(d.roomCode);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    return codes;
+  }
+
+  async listDecks(userId?: UserId): Promise<DeckSummary[]> {
     const ids = await this.cmd<string[]>(['ZREVRANGE', 'ml:decks', 0, -1]);
     if (!ids || ids.length === 0) return [];
     const deckRaws = await this.pipeline(ids.map((id) => ['GET', this.kDeck(id)]));
@@ -670,7 +774,16 @@ export class UpstashRedisStore implements DataStore {
     for (const raw of deckRaws) {
       if (typeof raw === 'string' && raw) {
         try {
-          decks.push(JSON.parse(raw) as Deck);
+          const d = JSON.parse(raw) as Deck;
+          d.ownerId = d.ownerId ?? '';
+          d.ownerName = d.ownerName ?? 'Owner';
+          d.collaborators = Array.isArray(d.collaborators) ? d.collaborators : [];
+          if (userId) {
+            const isOwner = d.ownerId === userId;
+            const isCollab = d.collaborators.some((c) => c.userId === userId);
+            if (!isOwner && !isCollab) continue;
+          }
+          decks.push(d);
         } catch {
           // Ignore malformed entry
         }
@@ -686,11 +799,37 @@ export class UpstashRedisStore implements DataStore {
       id: d.id,
       title: d.title,
       roomCode: d.roomCode,
+      ownerId: d.ownerId,
+      ownerName: d.ownerName,
+      collaboratorCount: d.collaborators.length,
+      myRole: !userId || d.ownerId === userId ? 'owner' : 'collaborator',
       slideCount: d.slides.length,
       isLive: d.live.isLive,
       updatedAt: d.updatedAt,
       responseCount: Number(countResults[idx] ?? 0),
     }));
+  }
+
+  async appendProjectLog(entry: ProjectLogEntry): Promise<void> {
+    const key = this.kLogs(entry.deckId);
+    await this.pipeline([
+      ['LPUSH', key, JSON.stringify(entry)],
+      ['LTRIM', key, 0, 199],
+    ]);
+  }
+
+  async getProjectLogs(deckId: DeckId, limit = 200): Promise<ProjectLogEntry[]> {
+    const max = Math.max(1, Math.min(200, limit));
+    const raws = await this.cmd<string[]>(['LRANGE', this.kLogs(deckId), 0, max - 1]);
+    const out: ProjectLogEntry[] = [];
+    for (const raw of raws) {
+      try {
+        out.push(JSON.parse(raw) as ProjectLogEntry);
+      } catch {
+        // Ignore
+      }
+    }
+    return out;
   }
 
   async getDeck(id: DeckId): Promise<Deck | null> {
@@ -746,6 +885,7 @@ export class UpstashRedisStore implements DataStore {
       ['DEL', this.kCode(deck.roomCode)],
       ['DEL', this.kVer(id)],
       ['DEL', this.kOnline(id)],
+      ['DEL', this.kLogs(id)],
     ];
     await this.pipeline(cmds);
   }

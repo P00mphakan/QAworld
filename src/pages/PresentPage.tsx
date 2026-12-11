@@ -13,6 +13,7 @@ import type {
   ThemeId,
 } from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
+import { useAuth } from '../lib/auth.js';
 import { formatCount } from '../lib/format.js';
 import {
   buildJoinUrl,
@@ -34,6 +35,7 @@ export default function PresentPage() {
   const { code: rawCode } = useParams<{ code: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { clearUser } = useAuth();
 
   const code = rawCode ? parseRoomCode(rawCode) : null;
   const requestedSlideIdx = searchParams.get('slide');
@@ -136,9 +138,7 @@ export default function PresentPage() {
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
-          navigate(`/admin-login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`, {
-            replace: true,
-          });
+          clearUser();
           return;
         }
         setError(err instanceof ApiError ? err.message : 'ไม่พบงานนำเสนอนี้');
@@ -150,7 +150,7 @@ export default function PresentPage() {
     return () => {
       cancelled = true;
     };
-  }, [code, requestedSlideIdx, navigate]);
+  }, [code, requestedSlideIdx, clearUser]);
 
   // Presenter polling (§19.6): 300ms locally / 1000ms non-local, non-overlapping, exponential backoff
   useEffect(() => {

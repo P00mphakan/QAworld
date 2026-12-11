@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DeckId, ParticipantId, SessionId } from '../shared/types.js';
+import type { DeckId, ParticipantId, SessionId, UserId } from '../shared/types.js';
 
 let cachedSecret: string | null = null;
 
@@ -166,4 +166,71 @@ export function verifyAdminCookie(cookieValue: string | undefined, expectedPin: 
   }
   const expectedSig = hmacSign(`admin|${exp}|${nonce}|${pinDigest(expectedPin)}`);
   return safeEqualText(sig, expectedSig);
+}
+
+// ───────────────────────────── User Accounts & Session Cookie ─────────────────────────────
+export const USER_COOKIE_NAME = 'dl_user';
+export const USER_COOKIE_TTL_S = 7 * 24 * 60 * 60; // 7 days
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const idx = storedHash.indexOf(':');
+  if (idx <= 0) return false;
+  const salt = storedHash.slice(0, idx);
+  const expectedHex = storedHash.slice(idx + 1);
+  if (!salt || expectedHex.length !== 128) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function signUserCookie(uid: UserId, ttlSeconds = USER_COOKIE_TTL_S): string {
+  const iat = Date.now();
+  const exp = iat + ttlSeconds * 1000;
+  const payload = Buffer.from(JSON.stringify({ uid, iat, exp }), 'utf8').toString('base64url');
+  const sig = hmacSign(`user|${payload}`);
+  return `${payload}.${sig}`;
+}
+
+export function verifyUserCookie(
+  cookieValue: string | undefined,
+): { valid: true; uid: UserId } | { valid: false } {
+  if (!cookieValue || typeof cookieValue !== 'string') {
+    return { valid: false };
+  }
+  const dot = cookieValue.indexOf('.');
+  if (dot <= 0) return { valid: false };
+  const payload = cookieValue.slice(0, dot);
+  const sig = cookieValue.slice(dot + 1);
+  if (!payload || !sig) return { valid: false };
+  const expectedSig = hmacSign(`user|${payload}`);
+  if (!safeEqualText(sig, expectedSig)) return { valid: false };
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: unknown;
+      exp?: unknown;
+    };
+    if (
+      typeof parsed.uid === 'string' &&
+      parsed.uid.length > 0 &&
+      typeof parsed.exp === 'number' &&
+      Date.now() < parsed.exp
+    ) {
+      return { valid: true, uid: parsed.uid };
+    }
+  } catch {
+    return { valid: false };
+  }
+  return { valid: false };
 }

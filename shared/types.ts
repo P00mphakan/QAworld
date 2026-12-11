@@ -11,6 +11,7 @@ export type OptionId = string;
 export type SessionId = string;
 export type ParticipantId = string;
 export type SubmissionId = string;
+export type UserId = string;
 /** Exactly 6 ASCII digits, e.g. "123456" (displayed "123 456"). */
 export type RoomCode = string;
 
@@ -19,11 +20,43 @@ export type ThemeId = 'light' | 'warm' | 'dark';
 export type UiLanguage = 'th' | 'en';
 export type StorageMode = 'redis' | 'memory';
 
+// ───────────────────────────── User Accounts, Collaborators & Logs ─────────────────────────────
+export interface UserAccount {
+  id: UserId;
+  username: string;
+  email: string;
+  displayName: string;
+  createdAt: number;
+}
+
+export interface ProjectCollaborator {
+  userId: UserId;
+  username: string;
+  email: string;
+  displayName: string;
+  role: 'editor';
+  addedAt: number;
+  addedBy: UserId;
+}
+
+export interface ProjectLogEntry {
+  id: string;
+  deckId: DeckId;
+  userId: UserId;
+  userName: string;
+  action: string;
+  detail: string;
+  ts: number;
+}
+
 // ───────────────────────────── Deck & slides ─────────────────────────────
 export interface Deck {
   id: DeckId;
   title: string;
   roomCode: RoomCode;
+  ownerId: UserId;
+  ownerName: string;
+  collaborators: ProjectCollaborator[];
   slides: Slide[];
   settings: DeckSettings;
   live: LiveState;
@@ -264,6 +297,11 @@ export type ErrorCode =
   | 'ROOM_FULL'
   | 'SERVER_BUSY'
   | 'ADMIN_PIN_REQUIRED'
+  | 'USER_NOT_FOUND'
+  | 'EMAIL_TAKEN'
+  | 'USERNAME_TAKEN'
+  | 'INVALID_CREDENTIALS'
+  | 'ALREADY_COLLABORATOR'
   | 'INTERNAL';
 
 export interface ApiErrorBody {
@@ -309,11 +347,48 @@ export interface AdminMeResponse {
   via: 'loopback' | 'cookie' | null;
 }
 
+// ───────────────────────────── Auth, Collaborator & Log DTOs ─────────────────────────────
+export interface AuthSignupRequest {
+  email: string;
+  username?: string;
+  displayName: string;
+  password: string;
+}
+
+export interface AuthLoginRequest {
+  identifier: string;
+  password: string;
+}
+
+export interface AuthMeResponse {
+  ok: true;
+  user: UserAccount | null;
+}
+
+export interface UserSearchResponse {
+  ok: true;
+  users: UserAccount[];
+}
+
+export interface AddCollaboratorRequest {
+  /** Email or username of registered member. */
+  identifier: string;
+}
+
+export interface ProjectLogsResponse {
+  ok: true;
+  logs: ProjectLogEntry[];
+}
+
 // ───────────────────────────── Deck DTOs ─────────────────────────────
 export interface DeckSummary {
   id: DeckId;
   title: string;
   roomCode: RoomCode;
+  ownerId: UserId;
+  ownerName: string;
+  collaboratorCount: number;
+  myRole: 'owner' | 'collaborator';
   slideCount: number;
   isLive: boolean;
   updatedAt: number;
@@ -322,6 +397,7 @@ export interface DeckSummary {
 
 export interface CreateDeckRequest {
   title?: string;
+  withStarterSlides?: boolean;
 }
 
 export interface PatchDeckRequest {

@@ -401,3 +401,74 @@ export function validateWordCloudSubmission(
 export function isSlide(x: unknown): x is Slide {
   return Boolean(x && typeof x === 'object' && ('type' in x));
 }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,22}[a-z0-9]$/;
+
+export function validateEmail(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return fail('VALIDATION_FAILED', 'Email is required', 'email');
+  }
+  const email = raw.trim().toLowerCase();
+  if (email.length === 0 || email.length > LIMITS.emailMax || !EMAIL_RE.test(email)) {
+    return fail('VALIDATION_FAILED', 'Enter a valid email address', 'email');
+  }
+  return { ok: true, value: email };
+}
+
+export function validateUsername(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return fail('VALIDATION_FAILED', 'Username is required', 'username');
+  }
+  const username = raw.trim().toLowerCase();
+  if (
+    username.length < LIMITS.usernameMin ||
+    username.length > LIMITS.usernameMax ||
+    !USERNAME_RE.test(username)
+  ) {
+    return fail(
+      'VALIDATION_FAILED',
+      `Username must be ${LIMITS.usernameMin}–${LIMITS.usernameMax} characters (a-z, 0-9, ., _, -)`,
+      'username',
+    );
+  }
+  return { ok: true, value: username };
+}
+
+export function validateDisplayName(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return fail('VALIDATION_FAILED', 'Display name is required', 'displayName');
+  }
+  const res = normalizeText(raw, LIMITS.displayNameMax);
+  if (!res.ok) {
+    return fail(
+      res.code,
+      res.code === 'TEXT_EMPTY'
+        ? 'Display name is required'
+        : `Display name must be at most ${LIMITS.displayNameMax} characters`,
+      'displayName',
+    );
+  }
+  return { ok: true, value: res.text };
+}
+
+export function validatePassword(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return fail('VALIDATION_FAILED', 'Password is required', 'password');
+  }
+  if (raw.length < LIMITS.passwordMin) {
+    return fail(
+      'VALIDATION_FAILED',
+      `Password must be at least ${LIMITS.passwordMin} characters`,
+      'password',
+    );
+  }
+  if (raw.length > LIMITS.passwordMax) {
+    return fail(
+      'VALIDATION_FAILED',
+      `Password must be at most ${LIMITS.passwordMax} characters`,
+      'password',
+    );
+  }
+  return { ok: true, value: raw };
+}

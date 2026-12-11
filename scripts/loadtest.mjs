@@ -67,9 +67,9 @@ async function main() {
   const nParticipants = opts.participants;
   let adminCookie = '';
 
-  console.log(`MentiLive loadtest against ${baseUrl} (${nParticipants} participants)`);
+  console.log(`DEN TLIVE loadtest against ${baseUrl} (${nParticipants} participants)`);
 
-  // 1. Health check
+  // 1. Health check & unauthenticated access guard check
   const health = await apiJson(baseUrl, '/api/health');
   if (health.status !== 200 || !health.json?.ok) {
     throw new Error(`Health check failed: ${health.status} ${health.text}`);
@@ -78,28 +78,42 @@ async function main() {
     `Health OK: storage=${health.json.storageMode}, persistent=${health.json.persistent}`,
   );
 
-  // 2. Admin login if needed
-  const me = await apiJson(baseUrl, '/api/admin/me');
-  if (me.json?.pinRequired && !me.json?.isAdmin) {
-    if (!opts.pin) {
-      throw new Error('Server requires ADMIN_PIN; pass --pin <pin>');
-    }
-    const login = await apiJson(baseUrl, '/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: opts.pin }),
-    });
-    if (login.status !== 200) {
-      throw new Error(`Admin login failed: ${login.status} ${login.text}`);
-    }
-    const setCookie = login.headers.get('set-cookie');
-    if (setCookie) adminCookie = setCookie.split(';')[0];
+  const unauthDecks = await apiJson(baseUrl, '/api/decks');
+  if (unauthDecks.status !== 401) {
+    throw new Error(`Expected 401 for unauthenticated /api/decks, got ${unauthDecks.status}`);
+  }
+
+  // 2. Sign up temporary test user & obtain dl_user session cookie
+  const suffix = crypto.randomBytes(4).toString('hex');
+  const signup = await apiJson(baseUrl, '/api/auth/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: `loadtest-${suffix}@example.com`,
+      username: `loadtest_${suffix}`,
+      displayName: `Loadtest ${suffix}`,
+      password: 'loadtest-password-123',
+    }),
+  });
+  if (signup.status !== 201 || !signup.json?.user) {
+    throw new Error(`Auth signup failed: ${signup.status} ${signup.text}`);
+  }
+  const setCookie = signup.headers.get('set-cookie');
+  if (setCookie) {
+    adminCookie = setCookie.split(';')[0];
+  }
+  if (!adminCookie) {
+    throw new Error('Auth signup did not return dl_user cookie');
   }
 
   const adminHeaders = {
     'Content-Type': 'application/json',
-    ...(adminCookie ? { Cookie: adminCookie } : {}),
+    Cookie: adminCookie,
   };
+
+  // List starter deck created on signup so we can clean it up too
+  const initialDecksRes = await apiJson(baseUrl, '/api/decks', { headers: adminHeaders });
+  const starterDeckIds = (initialDecksRes.json?.decks || []).map((d) => d.id);
 
   let deckId = null;
   try {
@@ -364,15 +378,16 @@ async function main() {
       `  Submit latency:    p50=${percentile(latencies, 50).toFixed(1)}ms, p95=${percentile(latencies, 95).toFixed(1)}ms, p99=${percentile(latencies, 99).toFixed(1)}ms`,
     );
   } finally {
-    if (deckId) {
-      const del = await apiJson(baseUrl, `/api/decks/${deckId}`, {
+    const toDelete = [...(deckId ? [deckId] : []), ...starterDeckIds];
+    for (const id of toDelete) {
+      const del = await apiJson(baseUrl, `/api/decks/${id}`, {
         method: 'DELETE',
         headers: adminHeaders,
       });
       if (del.status === 200) {
-        console.log(`Cleaned up temporary deck ${deckId}`);
+        console.log(`Cleaned up temporary deck ${id}`);
       } else {
-        console.warn(`Failed to clean up deck ${deckId}: ${del.status}`);
+        console.warn(`Failed to clean up deck ${id}: ${del.status}`);
       }
     }
   }
