@@ -275,11 +275,11 @@ async function main() {
       `WC storm: ${wcAccepted} submissions (${expectedWcEntries} words) + ${pollOk} state polls in ${wcMs.toFixed(1)} ms`,
     );
 
-    // 6. Switch live slide to Multiple Choice & fire 200 concurrent MC votes
+    // 6. Switch live slide to Multiple Choice (start quiz out of lobby) & fire 200 concurrent MC votes
     await apiJson(baseUrl, `/api/decks/${deckId}/live/state`, {
       method: 'POST',
       headers: adminHeaders,
-      body: JSON.stringify({ activeSlideId: mcSlideId }),
+      body: JSON.stringify({ activeSlideId: mcSlideId, quizAction: 'start' }),
     });
 
     const expectedCounts = { opt1: 0, opt2: 0, opt3: 0, opt4: 0 };

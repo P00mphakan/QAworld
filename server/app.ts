@@ -26,6 +26,7 @@ import type {
   LiveChangedResponse,
   LiveResponse,
   LiveUnchangedResponse,
+  LobbyPlayer,
   MeResponse,
   MultipleChoiceSlide,
   OpenEndedSlide,
@@ -38,11 +39,13 @@ import type {
   PublicSlide,
   QaItem,
   QaSlide,
+  ReactResponse,
   SelectAnswerSlide,
   ServerInfoResponse,
   SessionMeta,
   Slide,
   SlideAggregate,
+  SlideRuntimeState,
   SlideType,
   TypeAnswerSlide,
   UserAccount,
@@ -364,6 +367,7 @@ function buildPublicSlide(slide: Slide): PublicSlide {
       question: slide.question,
       ...(slide.description ? { description: slide.description } : {}),
       votingLocked: slide.state.votingLocked,
+      ...(slide.state.quizPhase ? { quizPhase: slide.state.quizPhase } : {}),
       options: slide.options.map((o) => ({
         id: o.id,
         label: o.label,
@@ -400,6 +404,7 @@ function buildPublicSlide(slide: Slide): PublicSlide {
       question: slide.question,
       ...(slide.description ? { description: slide.description } : {}),
       votingLocked: slide.state.votingLocked,
+      ...(slide.state.quizPhase ? { quizPhase: slide.state.quizPhase } : {}),
       answerRevealed: revealed,
       settings: {
         imageUrl: slide.settings.imageUrl,
@@ -418,6 +423,7 @@ function buildPublicSlide(slide: Slide): PublicSlide {
       question: slide.question,
       ...(slide.description ? { description: slide.description } : {}),
       votingLocked: slide.state.votingLocked,
+      ...(slide.state.quizPhase ? { quizPhase: slide.state.quizPhase } : {}),
       quizStartedAt: slide.state.quizStartedAt ?? null,
       quizEndsAt: slide.state.quizEndsAt ?? null,
       answerRevealed: revealed,
@@ -438,6 +444,7 @@ function buildPublicSlide(slide: Slide): PublicSlide {
       question: slide.question,
       ...(slide.description ? { description: slide.description } : {}),
       votingLocked: slide.state.votingLocked,
+      ...(slide.state.quizPhase ? { quizPhase: slide.state.quizPhase } : {}),
       quizStartedAt: slide.state.quizStartedAt ?? null,
       quizEndsAt: slide.state.quizEndsAt ?? null,
       answerRevealed: revealed,
@@ -471,17 +478,33 @@ function deckHasLeaderboard(deck: Deck): boolean {
   );
 }
 
-function maybeAutoStartQuizTimer(slide: Slide, deck: Deck, now: number): boolean {
+function isScoredSlide(slide: Slide): boolean {
+  return (
+    slide.type === 'select_answer' ||
+    slide.type === 'type_answer' ||
+    (slide.type === 'multiple_choice' && slide.options.some((o) => o.isCorrect === true)) ||
+    (slide.type === 'pin_on_image' && slide.settings.targetZone != null)
+  );
+}
+
+function maybeEnterQuizLobby(slide: Slide): boolean {
   if (
-    (slide.type === 'select_answer' || slide.type === 'type_answer') &&
-    !slide.state.answerRevealed &&
-    !slide.state.quizEndsAt
+    isScoredSlide(slide) &&
+    !slide.state.quizStartedAt &&
+    !slide.state.answerRevealed
   ) {
-    slide.state.quizStartedAt = now;
-    slide.state.quizEndsAt = now + slide.settings.timerSeconds * 1000;
+    if (
+      slide.state.quizPhase === 'lobby' &&
+      slide.state.votingLocked === true &&
+      slide.state.quizEndsAt == null
+    ) {
+      return false;
+    }
+    slide.state.quizPhase = 'lobby';
+    slide.state.votingLocked = true;
+    slide.state.quizStartedAt = null;
+    slide.state.quizEndsAt = null;
     slide.state.answerRevealed = false;
-    slide.state.votingLocked = false;
-    deck.live.slideActivatedAt = now;
     return true;
   }
   return false;
@@ -1604,7 +1627,7 @@ export function createApp(): express.Express {
       const targetSlide = targetSlideId
         ? deck.slides.find((s) => s.id === targetSlideId) ?? null
         : null;
-      if (targetSlide && maybeAutoStartQuizTimer(targetSlide, deck, now)) {
+      if (targetSlide && maybeEnterQuizLobby(targetSlide)) {
         changed = true;
       }
       if (changed) {
@@ -1689,9 +1712,11 @@ export function createApp(): express.Express {
       if (targetSlide) {
         if (
           activeSwitched &&
+          body.quizAction !== 'start' &&
+          body.quizAction !== 'lobby' &&
           body.quizAction !== 'reset_timer' &&
           body.quizAction !== 'reveal' &&
-          maybeAutoStartQuizTimer(targetSlide, deck, now)
+          maybeEnterQuizLobby(targetSlide)
         ) {
           changed = true;
         }
@@ -1714,27 +1739,29 @@ export function createApp(): express.Express {
           }
         }
         if (body.quizAction === 'start') {
-          const timerS =
-            targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
-              ? targetSlide.settings.timerSeconds
-              : 20;
-          targetSlide.state.quizStartedAt = now;
-          targetSlide.state.quizEndsAt = now + timerS * 1000;
-          targetSlide.state.answerRevealed = false;
+          targetSlide.state.quizPhase = 'running';
           targetSlide.state.votingLocked = false;
+          targetSlide.state.answerRevealed = false;
+          targetSlide.state.quizStartedAt = now;
+          targetSlide.state.quizEndsAt =
+            targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
+              ? now + targetSlide.settings.timerSeconds * 1000
+              : null;
           deck.live.slideActivatedAt = now;
           changed = true;
         } else if (body.quizAction === 'reveal') {
+          targetSlide.state.quizPhase = 'revealed';
           targetSlide.state.answerRevealed = true;
           if (targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer') {
             targetSlide.state.votingLocked = true;
           }
           changed = true;
-        } else if (body.quizAction === 'reset_timer') {
+        } else if (body.quizAction === 'lobby' || body.quizAction === 'reset_timer') {
+          targetSlide.state.quizPhase = 'lobby';
+          targetSlide.state.votingLocked = true;
           targetSlide.state.quizStartedAt = null;
           targetSlide.state.quizEndsAt = null;
           targetSlide.state.answerRevealed = false;
-          targetSlide.state.votingLocked = false;
           changed = true;
         }
       }
@@ -1795,13 +1822,20 @@ export function createApp(): express.Express {
         ? deck.slides
         : deck.slides.filter((s) => s.id === deck.live.activeSlideId);
 
-      const [aggregates, feed, participants] = await Promise.all([
+      const [aggregates, feed, allParticipants, reactionCount] = await Promise.all([
         store.getAggregates(deck.id, deck.activeSessionId, targetSlides),
         store.getFeed(deck.id, deck.activeSessionId, LIMITS.feedPageMax),
-        store.countParticipants(deck.id, deck.activeSessionId),
+        store.listParticipants(deck.id, deck.activeSessionId),
+        store.getReactionCount(deck.id, deck.activeSessionId),
       ]);
+      const participants = allParticipants.length;
+      const lobbyPlayers: LobbyPlayer[] = allParticipants
+        .slice()
+        .sort((a, b) => b.joinedAt - a.joinedAt || b.lastSeenAt - a.lastSeenAt)
+        .slice(0, 60)
+        .map((p) => ({ id: p.id, name: p.name, joinedAt: p.joinedAt }));
 
-      const slideStates: Record<string, { votingLocked: boolean; resultsHidden: boolean }> = {};
+      const slideStates: Record<string, SlideRuntimeState> = {};
       for (const s of deck.slides) {
         slideStates[s.id] = s.state;
       }
@@ -1819,6 +1853,7 @@ export function createApp(): express.Express {
         aggregates,
         feed,
         storageMode: store.mode,
+        ...(participants > 0 || reactionCount > 0 ? { reactionCount, lobbyPlayers } : {}),
       };
       const typed: LiveResponse = body;
       res.json(typed);
@@ -2474,6 +2509,10 @@ export function createApp(): express.Express {
         }
       }
 
+      const prevParticipant = pid
+        ? await store.getParticipant(deck.id, deck.activeSessionId, pid)
+        : null;
+
       if (!pid || !token) {
         pid = crypto.randomUUID();
         token = signParticipantToken(pid, deck.id, deck.activeSessionId, now);
@@ -2486,6 +2525,10 @@ export function createApp(): express.Express {
         joinedAt: now,
         lastSeenAt: now,
       });
+
+      if (!prevParticipant || prevParticipant.name !== nameCheck.value) {
+        await store.bumpVersion(deck.id);
+      }
 
       const room = await buildPublicRoomState(store, deck);
       res.setHeader('Cache-Control', 'no-store');
@@ -2884,6 +2927,39 @@ export function createApp(): express.Express {
       await store.touchOnline(deck.id, verified.pid);
       res.setHeader('Cache-Control', 'no-store');
       res.status(204).end();
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:code/react',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const auth = req.headers.authorization;
+      const match = typeof auth === 'string' ? auth.match(/^Bearer\s+(.+)$/i) : null;
+      const token = match?.[1]?.trim() ?? null;
+      if (token) {
+        const verified = verifyParticipantToken(
+          token,
+          deck.id,
+          deck.activeSessionId,
+          deck.sessions.map((s) => s.id),
+        );
+        if (verified.valid) {
+          await store.touchOnline(deck.id, verified.pid);
+        }
+      }
+
+      const reactionCount = await store.incrementReaction(deck.id, deck.activeSessionId);
+      const body: ReactResponse = { ok: true, reactionCount };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
     }),
   );
 

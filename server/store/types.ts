@@ -186,6 +186,8 @@ export interface DataStore {
   ): Promise<Record<SessionId, SessionStats>>;
   touchOnline(deckId: DeckId, pid: ParticipantId): Promise<void>;
   countOnline(deckId: DeckId, windowMs: number): Promise<number>;
+  incrementReaction(deckId: DeckId, sessionId: SessionId): Promise<number>;
+  getReactionCount(deckId: DeckId, sessionId: SessionId): Promise<number>;
 
   // Rate limiting
   hit(

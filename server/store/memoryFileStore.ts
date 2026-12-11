@@ -95,6 +95,7 @@ interface SessionRuntime {
   wc: Map<SlideId, WcState>;
   qaUpvoters: Map<SubmissionId, Set<ParticipantId>>;
   feed: FeedItem[]; // newest first, capped at LIMITS.feedBufferMax
+  reactionCount: number;
 }
 
 type NdjsonEvent =
@@ -122,7 +123,8 @@ type NdjsonEvent =
   | { k: 'reset'; t: number; sid: string }
   | { k: 'qa_up'; t: number; id: string; pid: string }
   | { k: 'qa_ans'; t: number; id: string; ans: boolean }
-  | { k: 'ta_app'; t: number; sid: string; txt: string };
+  | { k: 'ta_app'; t: number; sid: string; txt: string }
+  | { k: 'react'; t: number };
 
 function createSessionRuntime(): SessionRuntime {
   return {
@@ -133,6 +135,7 @@ function createSessionRuntime(): SessionRuntime {
     wc: new Map(),
     qaUpvoters: new Map(),
     feed: [],
+    reactionCount: 0,
   };
 }
 
@@ -365,6 +368,10 @@ export class MemoryFileStore implements DataStore {
         p.name = ev.name;
         p.lastSeenAt = ev.t;
       }
+      return;
+    }
+    if (ev.k === 'react') {
+      rt.reactionCount += 1;
       return;
     }
     if (ev.k === 'del') {
@@ -2073,6 +2080,23 @@ export class MemoryFileStore implements DataStore {
       if (ts < cutoff) map.delete(pid);
     }
     return map.size;
+  }
+
+  async incrementReaction(deckId: DeckId, sessionId: SessionId): Promise<number> {
+    await this.ensureInitialized();
+    const deck = this.decks.get(deckId);
+    const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
+    rt.reactionCount += 1;
+    this.enqueueNdjson(deckId, sessionId, { k: 'react', t: Date.now() });
+    await this.bumpVersion(deckId);
+    return rt.reactionCount;
+  }
+
+  async getReactionCount(deckId: DeckId, sessionId: SessionId): Promise<number> {
+    await this.ensureInitialized();
+    const deck = this.decks.get(deckId);
+    const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
+    return rt.reactionCount;
   }
 
   async hit(

@@ -101,9 +101,18 @@ export interface SessionMeta {
   archivedAt: number | null;
 }
 
+export type QuizPhase = 'lobby' | 'running' | 'revealed';
+
+export interface LobbyPlayer {
+  id: ParticipantId;
+  name: string;
+  joinedAt: number;
+}
+
 export interface SlideRuntimeState {
   votingLocked: boolean;
   resultsHidden: boolean;
+  quizPhase?: QuizPhase;
   quizStartedAt?: number | null;
   quizEndsAt?: number | null;
   answerRevealed?: boolean;
@@ -455,6 +464,7 @@ export type PublicSlide =
       question: string;
       description?: string;
       votingLocked: boolean;
+      quizPhase?: QuizPhase;
       options: Pick<ChoiceOption, 'id' | 'label' | 'color'>[];
       settings: MultipleChoiceSettings;
     }
@@ -480,6 +490,7 @@ export type PublicSlide =
       question: string;
       description?: string;
       votingLocked: boolean;
+      quizPhase?: QuizPhase;
       answerRevealed?: boolean;
       settings: Omit<PinOnImageSettings, 'targetZone'> & {
         /** Included only when answerRevealed is true. */
@@ -492,6 +503,7 @@ export type PublicSlide =
       question: string;
       description?: string;
       votingLocked: boolean;
+      quizPhase?: QuizPhase;
       quizStartedAt?: number | null;
       quizEndsAt?: number | null;
       answerRevealed?: boolean;
@@ -505,6 +517,7 @@ export type PublicSlide =
       question: string;
       description?: string;
       votingLocked: boolean;
+      quizPhase?: QuizPhase;
       quizStartedAt?: number | null;
       quizEndsAt?: number | null;
       answerRevealed?: boolean;
@@ -714,7 +727,7 @@ export interface LiveStateRequest {
   slideId?: SlideId;
   votingLocked?: boolean;
   resultsHidden?: boolean;
-  quizAction?: 'start' | 'reveal' | 'reset_timer';
+  quizAction?: 'lobby' | 'start' | 'reveal' | 'reset_timer';
   answerRevealed?: boolean;
 }
 
@@ -861,6 +874,13 @@ export interface LiveChangedResponse {
   aggregates: Record<SlideId, SlideAggregate>;
   feed: FeedItem[];
   storageMode: StorageMode;
+  reactionCount?: number;
+  lobbyPlayers?: LobbyPlayer[];
+}
+
+export interface ReactResponse {
+  ok: true;
+  reactionCount: number;
 }
 
 export type LiveResponse = LiveUnchangedResponse | LiveChangedResponse;

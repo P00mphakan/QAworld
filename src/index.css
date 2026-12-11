@@ -477,6 +477,25 @@ html:has(dialog:modal) {
   animation: ml-shake 240ms var(--ease-standard);
 }
 
+@keyframes ml-float-like {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.6);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-280px) scale(0.92);
+  }
+}
+
+.animate-ml-float-like {
+  animation: ml-float-like 2.2s var(--ease-out-expo) forwards;
+}
+
 /* Feed bottom fade mask */
 .feed-mask {
   mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);

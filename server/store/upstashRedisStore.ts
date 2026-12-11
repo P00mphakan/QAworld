@@ -901,6 +901,9 @@ export class UpstashRedisStore implements DataStore {
   private kOnline(d: DeckId): string {
     return `ml:online:{${d}}`;
   }
+  private kReact(d: DeckId, s: SessionId): string {
+    return `ml:react:{${d}}:${s}`;
+  }
   private kMc(d: DeckId, s: SessionId, slideId: SlideId): string {
     return `ml:mc:{${d}}:${s}:${slideId}`;
   }
@@ -2203,6 +2206,21 @@ export class UpstashRedisStore implements DataStore {
       version: verRaw ? Number(verRaw) : 0,
       onlineParticipants: Number(onlineRaw ?? 0),
     };
+  }
+
+  async incrementReaction(deckId: DeckId, sessionId: SessionId): Promise<number> {
+    const key = this.kReact(deckId, sessionId);
+    const [count] = await this.pipeline([
+      ['INCR', key],
+      ['EXPIRE', key, TTL_30D],
+      ['INCR', this.kVer(deckId)],
+    ]);
+    return Number(count ?? 0);
+  }
+
+  async getReactionCount(deckId: DeckId, sessionId: SessionId): Promise<number> {
+    const raw = await this.cmd<string | null>(['GET', this.kReact(deckId, sessionId)]);
+    return raw ? Number(raw) : 0;
   }
 
   async hit(

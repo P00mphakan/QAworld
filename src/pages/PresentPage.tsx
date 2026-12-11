@@ -7,6 +7,7 @@ import type {
   Deck,
   FeedItem,
   LiveResponse,
+  LobbyPlayer,
   ServerInfoResponse,
   SlideAggregate,
   SlideId,
@@ -31,6 +32,7 @@ import { QrFullscreenDialog } from '../components/present/QrFullscreenDialog.js'
 import { LiveFeed } from '../components/present/LiveFeed.js';
 import { ControlBar } from '../components/present/ControlBar.js';
 import { LiveLeaderboardDialog } from '../components/present/LiveLeaderboardDialog.js';
+import { WaitingForPlayersView } from '../components/present/WaitingForPlayersView.js';
 
 export default function PresentPage() {
   const { code: rawCode } = useParams<{ code: string }>();
@@ -46,6 +48,9 @@ export default function PresentPage() {
   const [aggregates, setAggregates] = useState<Record<SlideId, SlideAggregate>>({});
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [onlineParticipants, setOnlineParticipants] = useState(0);
+  const [totalParticipants, setTotalParticipants] = useState(0);
+  const [reactionCount, setReactionCount] = useState(0);
+  const [lobbyPlayers, setLobbyPlayers] = useState<LobbyPlayer[]>([]);
   const [liveVersion, setLiveVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -170,6 +175,13 @@ export default function PresentPage() {
       setOnlineParticipants(res.onlineParticipants);
       if (res.changed) {
         setLiveVersion(res.version);
+        setTotalParticipants(res.participants);
+        if (typeof res.reactionCount === 'number') {
+          setReactionCount(res.reactionCount);
+        }
+        if (Array.isArray(res.lobbyPlayers)) {
+          setLobbyPlayers(res.lobbyPlayers);
+        }
         setAggregates((prev) => ({ ...prev, ...res.aggregates }));
         setFeed((prev) => {
           const map = new Map<string, FeedItem>();
@@ -250,7 +262,7 @@ export default function PresentPage() {
       if (!deck) return;
       const prevDeck = deck;
       const now = Date.now();
-      // Optimistic 0ms UI switch + auto-start countdown for quiz slides
+      // Optimistic 0ms UI switch; if scored slide has not started/revealed yet, enter Lobby
       setDeck((curr) => {
         if (!curr) return curr;
         return {
@@ -262,19 +274,21 @@ export default function PresentPage() {
           },
           slides: curr.slides.map((s) => {
             if (s.id !== slideId) return s;
-            if (
-              (s.type === 'select_answer' || s.type === 'type_answer') &&
-              !s.state.answerRevealed &&
-              !s.state.quizEndsAt
-            ) {
+            const isScored =
+              s.type === 'select_answer' ||
+              s.type === 'type_answer' ||
+              (s.type === 'multiple_choice' && s.options.some((o) => o.isCorrect)) ||
+              (s.type === 'pin_on_image' && Boolean(s.settings.targetZone));
+            if (isScored && !s.state.quizStartedAt && !s.state.answerRevealed) {
               return {
                 ...s,
                 state: {
                   ...s.state,
-                  quizStartedAt: now,
-                  quizEndsAt: now + s.settings.timerSeconds * 1000,
+                  quizPhase: 'lobby',
+                  votingLocked: true,
+                  quizStartedAt: null,
+                  quizEndsAt: null,
                   answerRevealed: false,
-                  votingLocked: false,
                 },
               };
             }
@@ -364,13 +378,15 @@ export default function PresentPage() {
           ...curr,
           slides: curr.slides.map((s) => {
             if (s.id !== activeSlide.id) return s;
-            if (action === 'start' && (s.type === 'select_answer' || s.type === 'type_answer')) {
+            if (action === 'start') {
+              const isTimerQuiz = s.type === 'select_answer' || s.type === 'type_answer';
               return {
                 ...s,
                 state: {
                   ...s.state,
+                  quizPhase: 'running',
                   quizStartedAt: now,
-                  quizEndsAt: now + s.settings.timerSeconds * 1000,
+                  quizEndsAt: isTimerQuiz ? now + s.settings.timerSeconds * 1000 : null,
                   answerRevealed: false,
                   votingLocked: false,
                 },
@@ -381,6 +397,7 @@ export default function PresentPage() {
                 ...s,
                 state: {
                   ...s.state,
+                  quizPhase: 'revealed',
                   answerRevealed: true,
                   votingLocked: s.type === 'select_answer' || s.type === 'type_answer' ? true : s.state.votingLocked,
                 },
@@ -390,10 +407,11 @@ export default function PresentPage() {
               ...s,
               state: {
                 ...s.state,
+                quizPhase: 'lobby',
                 quizStartedAt: null,
                 quizEndsAt: null,
                 answerRevealed: false,
-                votingLocked: false,
+                votingLocked: true,
               },
             };
           }),
@@ -467,8 +485,18 @@ export default function PresentPage() {
         return;
       }
 
+      if (e.key === 'Enter' && activeSlide?.state.quizPhase === 'lobby') {
+        e.preventDefault();
+        void handleQuizAction('start');
+        return;
+      }
+
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
         e.preventDefault();
+        if (e.key === ' ' && activeSlide?.state.quizPhase === 'lobby') {
+          void handleQuizAction('start');
+          return;
+        }
         if (deck && activeSlideIndex + 1 < deck.slides.length) {
           void selectSlide(deck.slides[activeSlideIndex + 1]!.id);
         }
@@ -527,6 +555,7 @@ export default function PresentPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     deck,
+    activeSlide,
     activeSlideIndex,
     qrModalOpen,
     helpDialogOpen,
@@ -535,6 +564,7 @@ export default function PresentPage() {
     selectSlide,
     toggleLock,
     toggleHide,
+    handleQuizAction,
     toggleFullscreen,
     wakeControls,
   ]);
@@ -680,22 +710,38 @@ export default function PresentPage() {
         }}
       >
         {activeSlide ? (
-          <SlideStage
-            deckId={deck.id}
-            slide={activeSlide}
-            aggregate={aggregates[activeSlide.id]}
-            theme={theme}
-            mode="present"
-            showNamesInFeed={deck.settings.showNamesInFeed}
-            showPinHeatmap={showPinHeatmap}
-            onAggregateUpdated={(agg) =>
-              setAggregates((prev) => ({ ...prev, [agg.slideId]: agg }))
-            }
-            joinHintText={`สแกน QR หรือไปที่ ${stripProtocol(baseUrl)}/join รหัส ${formatRoomCode(code)}`}
-            joinBar={joinBar}
-            hasRightRail={hasRightRail}
-            rightRail={rightRail}
-          />
+          activeSlide.state.quizPhase === 'lobby' ? (
+            <WaitingForPlayersView
+              questionIndex={activeSlideIndex}
+              totalQuestions={deck.slides.length}
+              roomCode={code}
+              joinUrl={joinUrl}
+              joinHostLabel={stripProtocol(baseUrl)}
+              theme={theme}
+              lobbyPlayers={lobbyPlayers}
+              totalParticipants={totalParticipants}
+              reactionCount={reactionCount}
+              onStartQuiz={() => void handleQuizAction('start')}
+              onOpenQrModal={() => setQrModalOpen(true)}
+            />
+          ) : (
+            <SlideStage
+              deckId={deck.id}
+              slide={activeSlide}
+              aggregate={aggregates[activeSlide.id]}
+              theme={theme}
+              mode="present"
+              showNamesInFeed={deck.settings.showNamesInFeed}
+              showPinHeatmap={showPinHeatmap}
+              onAggregateUpdated={(agg) =>
+                setAggregates((prev) => ({ ...prev, [agg.slideId]: agg }))
+              }
+              joinHintText={`สแกน QR หรือไปที่ ${stripProtocol(baseUrl)}/join รหัส ${formatRoomCode(code)}`}
+              joinBar={joinBar}
+              hasRightRail={hasRightRail}
+              rightRail={rightRail}
+            />
+          )
         ) : (
           <div className="w-full h-full flex items-center justify-center text-lg">
             งานนำเสนอนี้ยังไม่มีสไลด์

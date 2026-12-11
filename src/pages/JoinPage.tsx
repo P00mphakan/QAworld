@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { User, AlertTriangle } from 'lucide-react';
+import { User, AlertTriangle, ThumbsUp } from 'lucide-react';
 import { POLL_INTERVALS } from '../../shared/constants.js';
 import { parseRoomCode } from '../../shared/roomCode.js';
 import type {
@@ -23,6 +23,7 @@ import {
   type RoomIdentity,
 } from '../lib/storage.js';
 import { BrandLogo } from '../components/ui/BrandLogo.js';
+import { PlayerAvatar } from '../components/ui/PlayerAvatar.js';
 import { NativeDialog } from '../components/ui/NativeDialog.js';
 import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
 import { CodeForm } from '../components/participant/CodeForm.js';
@@ -73,6 +74,8 @@ export default function JoinPage() {
     quizFeedback?: { isCorrect?: boolean; points?: number } | null;
   } | null>(null);
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const [lobbyLikePop, setLobbyLikePop] = useState(false);
+  const [lobbyLikeCount, setLobbyLikeCount] = useState(0);
   const [toast, setToast] = useState<ToastItem | null>(null);
 
   const prevSlideIdRef = useRef<SlideId | null>(null);
@@ -606,11 +609,49 @@ export default function JoinPage() {
                 submitting={joining}
                 externalError={joinError}
                 requireLeaderboardNotice={Boolean(room?.hasLeaderboard)}
+                roomCode={activeCode}
                 onSubmitName={(name) => void handleJoinWithName(name)}
               />
             </div>
           ) : !room || !room.isLive || !room.slide ? (
             <WaitingView />
+          ) : 'quizPhase' in room.slide && room.slide.quizPhase === 'lobby' ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 space-y-6 animate-mobile-enter">
+              <PlayerAvatar
+                seed={identity.name || identity.participantId}
+                size={104}
+                className="shadow-[var(--shadow-2)]"
+              />
+              <div className="space-y-1.5">
+                <h1 className="m-0 text-2xl font-bold text-[var(--ml-ink)]">
+                  พร้อมแล้ว, {identity.name}!
+                </h1>
+                <p className="m-0 text-base text-[var(--ml-ink-2)]">
+                  กำลังรอผู้บรรยายกด Start quiz…
+                </p>
+              </div>
+
+              <div className="pt-2 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLobbyLikePop(true);
+                    setLobbyLikeCount((c) => c + 1);
+                    window.setTimeout(() => setLobbyLikePop(false), 180);
+                    void api.sendReaction(activeCode, identity.token).catch(() => {});
+                  }}
+                  aria-label="ส่งกำลังใจ กดถูกใจ"
+                  className={`w-16 h-16 rounded-full border-2 border-[var(--ml-accent)] bg-white text-[var(--ml-accent)] hover:bg-[var(--ml-danger-soft)] inline-flex items-center justify-center shadow-[var(--shadow-2)] cursor-pointer transition-transform ${
+                    lobbyLikePop ? 'scale-115' : 'scale-100'
+                  }`}
+                >
+                  <ThumbsUp className="w-7 h-7 fill-current" aria-hidden="true" />
+                </button>
+                <span className="text-xs text-[var(--ml-muted)] tabular-nums">
+                  {lobbyLikeCount > 0 ? `ส่งถูกใจแล้ว ${lobbyLikeCount} ครั้ง 👍` : 'แตะเพื่อให้กำลังใจระหว่างรอ'}
+                </span>
+              </div>
+            </div>
           ) : room.slide.type === 'leaderboard' ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 space-y-5">
               <div className="w-20 h-20 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center text-4xl shadow-[var(--shadow-1)]">

@@ -27,6 +27,7 @@ import type {
   QaMarkAnsweredRequest,
   QaUpvoteRequest,
   QaUpvoteResponse,
+  ReactResponse,
   ReorderSlidesRequest,
   ResultsResponse,
   RoomCode,
@@ -411,6 +412,13 @@ export const api = {
   },
   ping(code: RoomCode, token: string): Promise<void> {
     return request(`/api/sessions/${encodeURIComponent(code)}/ping`, {
+      method: 'POST',
+      token,
+      body: '{}',
+    });
+  },
+  sendReaction(code: RoomCode, token?: string): Promise<ReactResponse> {
+    return request(`/api/sessions/${encodeURIComponent(code)}/react`, {
       method: 'POST',
       token,
       body: '{}',
