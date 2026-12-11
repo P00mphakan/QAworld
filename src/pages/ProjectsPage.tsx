@@ -6,6 +6,8 @@ import {
   Home,
   Clock,
   Folder,
+  FolderPlus,
+  FolderInput,
   Users,
   Search,
   LayoutGrid,
@@ -23,9 +25,17 @@ import {
   Pencil,
   Check,
   X,
+  ArrowLeft,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
-import type { Deck, DeckId, DeckSummary, ServerInfoResponse } from '../../shared/types.js';
+import type {
+  Deck,
+  DeckId,
+  DeckSummary,
+  FolderId,
+  ProjectFolder,
+  ServerInfoResponse,
+} from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
 import { formatCount } from '../lib/format.js';
@@ -36,11 +46,23 @@ import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
 
 type NavFilter = 'home' | 'recents' | 'mine' | 'shared';
 type SortBy = 'updated' | 'title' | 'responses';
+type RootFolderFilter = 'outside' | 'all';
 
 interface CardMenuAnchor {
   deck: DeckSummary;
   left: number;
   top: number;
+}
+
+interface FolderMenuAnchor {
+  folder: ProjectFolder;
+  left: number;
+  top: number;
+}
+
+interface TransferState {
+  mode: 'move' | 'copy';
+  deck: DeckSummary;
 }
 
 function getInitials(name: string): string {
@@ -69,9 +91,12 @@ export default function ProjectsPage() {
   const navigate = useNavigate();
 
   const [decks, setDecks] = useState<DeckSummary[]>([]);
+  const [folders, setFolders] = useState<ProjectFolder[]>([]);
   const [serverInfo, setServerInfo] = useState<ServerInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [navFilter, setNavFilter] = useState<NavFilter>('home');
+  const [activeFolderId, setActiveFolderId] = useState<FolderId | null>(null);
+  const [rootFolderFilter, setRootFolderFilter] = useState<RootFolderFilter>('outside');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('updated');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -79,12 +104,33 @@ export default function ProjectsPage() {
   // New project dialog
   const [newDialogOpen, setNewDialogOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
+  const [newFolderId, setNewFolderId] = useState<FolderId | ''>('');
   const [withStarterSlides, setWithStarterSlides] = useState(true);
   const [creating, setCreating] = useState(false);
 
-  // Card portal menu
+  // New / Rename / Delete folder dialogs
+  const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [renameFolderTarget, setRenameFolderTarget] = useState<ProjectFolder | null>(null);
+  const [renameFolderValue, setRenameFolderValue] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState(false);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<ProjectFolder | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState(false);
+
+  // Move / Copy across folders dialog
+  const [transferState, setTransferState] = useState<TransferState | null>(null);
+  const [transferTargetFolderId, setTransferTargetFolderId] = useState<FolderId | ''>('');
+  const [transferring, setTransferring] = useState(false);
+  const [inlineFolderCreating, setInlineFolderCreating] = useState(false);
+  const [inlineFolderName, setInlineFolderName] = useState('');
+  const [savingInlineFolder, setSavingInlineFolder] = useState(false);
+
+  // Card & Folder portal menus
   const [menuAnchor, setMenuAnchor] = useState<CardMenuAnchor | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [folderMenuAnchor, setFolderMenuAnchor] = useState<FolderMenuAnchor | null>(null);
+  const folderMenuRef = useRef<HTMLDivElement>(null);
 
   // Collaborate & Delete confirm dialogs
   const [collabDeck, setCollabDeck] = useState<Deck | null>(null);
@@ -151,11 +197,16 @@ export default function ProjectsPage() {
 
   const loadDecks = useCallback(async () => {
     try {
-      const [listRes, infoRes] = await Promise.all([
+      const [listRes, folderRes, infoRes] = await Promise.all([
         api.listDecks(),
+        api.listFolders().catch((err) => {
+          if (err instanceof ApiError && err.status === 401) throw err;
+          return { ok: true as const, folders: [] as ProjectFolder[] };
+        }),
         api.serverInfo().catch(() => null),
       ]);
       setDecks(listRes.decks);
+      setFolders(folderRes.folders);
       if (infoRes) setServerInfo(infoRes);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -172,20 +223,33 @@ export default function ProjectsPage() {
     void loadDecks();
   }, [loadDecks]);
 
-  // Close portal card menu on outside click / Esc / scroll
+  // Close portal card / folder menus on outside click / Esc / scroll
   useEffect(() => {
-    if (!menuAnchor) return;
+    if (!menuAnchor && !folderMenuAnchor) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (menuRef.current && target && !menuRef.current.contains(target)) {
-        if (target.closest('[data-card-menu-trigger="true"]')) return;
-        setMenuAnchor(null);
+      if (!target) return;
+      if (menuAnchor && menuRef.current && !menuRef.current.contains(target)) {
+        if (!target.closest('[data-card-menu-trigger="true"]')) {
+          setMenuAnchor(null);
+        }
+      }
+      if (folderMenuAnchor && folderMenuRef.current && !folderMenuRef.current.contains(target)) {
+        if (!target.closest('[data-folder-menu-trigger="true"]')) {
+          setFolderMenuAnchor(null);
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuAnchor(null);
+      if (e.key === 'Escape') {
+        setMenuAnchor(null);
+        setFolderMenuAnchor(null);
+      }
     };
-    const onScroll = () => setMenuAnchor(null);
+    const onScroll = () => {
+      setMenuAnchor(null);
+      setFolderMenuAnchor(null);
+    };
 
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -195,7 +259,31 @@ export default function ProjectsPage() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [menuAnchor]);
+  }, [menuAnchor, folderMenuAnchor]);
+
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const activeFolder = activeFolderId ? folderMap.get(activeFolderId) ?? null : null;
+
+  useEffect(() => {
+    if (activeFolderId && !loading && !folderMap.has(activeFolderId)) {
+      setActiveFolderId(null);
+    }
+  }, [activeFolderId, folderMap, loading]);
+
+  const folderCounts = useMemo(() => {
+    const map = new Map<FolderId, number>();
+    for (const d of decks) {
+      if (!d.folderId) continue;
+      if (navFilter === 'mine' && d.myRole !== 'owner') continue;
+      map.set(d.folderId, (map.get(d.folderId) ?? 0) + 1);
+    }
+    return map;
+  }, [decks, navFilter]);
+
+  const isSearching = searchQuery.trim().length > 0;
+  const isFolderCapableNav = navFilter === 'home' || navFilter === 'mine';
+  const showFolderSection = !isSearching && isFolderCapableNav && activeFolderId === null;
+  const showBreadcrumb = !isSearching && isFolderCapableNav && activeFolder !== null;
 
   const filteredDecks = useMemo(() => {
     let list = [...decks];
@@ -207,12 +295,21 @@ export default function ProjectsPage() {
 
     const q = searchQuery.trim().toLowerCase();
     if (q) {
-      list = list.filter(
-        (d) =>
+      list = list.filter((d) => {
+        const folderName = d.folderId ? folderMap.get(d.folderId)?.name.toLowerCase() ?? '' : '';
+        return (
           d.title.toLowerCase().includes(q) ||
           d.roomCode.includes(q) ||
-          d.ownerName.toLowerCase().includes(q),
-      );
+          d.ownerName.toLowerCase().includes(q) ||
+          folderName.includes(q)
+        );
+      });
+    } else if (isFolderCapableNav) {
+      if (activeFolderId !== null) {
+        list = list.filter((d) => d.folderId === activeFolderId);
+      } else if (rootFolderFilter === 'outside') {
+        list = list.filter((d) => !d.folderId);
+      }
     }
 
     list.sort((a, b) => {
@@ -225,25 +322,47 @@ export default function ProjectsPage() {
       list = list.slice(0, 12);
     }
     return list;
-  }, [decks, navFilter, searchQuery, sortBy]);
+  }, [
+    decks,
+    navFilter,
+    searchQuery,
+    sortBy,
+    folderMap,
+    isFolderCapableNav,
+    activeFolderId,
+    rootFolderFilter,
+  ]);
 
   const sectionHeading =
-    navFilter === 'home'
-      ? 'Home'
-      : navFilter === 'recents'
-        ? 'Recents'
-        : navFilter === 'mine'
-          ? 'My Projects'
-          : 'Shared with me';
+    showBreadcrumb && activeFolder
+      ? activeFolder.name
+      : navFilter === 'home'
+        ? 'Home'
+        : navFilter === 'recents'
+          ? 'Recents'
+          : navFilter === 'mine'
+            ? 'My Projects'
+            : 'Shared with me';
+
+  const openNewProjectDialog = useCallback(
+    (defaultFolderId?: FolderId | null) => {
+      setNewTitle('');
+      setNewFolderId(defaultFolderId ?? activeFolderId ?? '');
+      setWithStarterSlides(true);
+      setNewDialogOpen(true);
+    },
+    [activeFolderId],
+  );
 
   const openCardMenu = (summary: DeckSummary, triggerEl: HTMLElement) => {
+    setFolderMenuAnchor(null);
     if (menuAnchor?.deck.id === summary.id) {
       setMenuAnchor(null);
       return;
     }
     const rect = triggerEl.getBoundingClientRect();
-    const menuWidth = 200;
-    const menuHeight = 230;
+    const menuWidth = 224;
+    const menuHeight = 320;
     const left = Math.min(
       Math.max(8, rect.right - menuWidth),
       window.innerWidth - menuWidth - 8,
@@ -255,6 +374,26 @@ export default function ProjectsPage() {
     setMenuAnchor({ deck: summary, left, top });
   };
 
+  const openFolderMenu = (folder: ProjectFolder, triggerEl: HTMLElement) => {
+    setMenuAnchor(null);
+    if (folderMenuAnchor?.folder.id === folder.id) {
+      setFolderMenuAnchor(null);
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const menuWidth = 192;
+    const menuHeight = 148;
+    const left = Math.min(
+      Math.max(8, rect.right - menuWidth),
+      window.innerWidth - menuWidth - 8,
+    );
+    const top = Math.min(
+      Math.max(8, rect.bottom + 4),
+      window.innerHeight - menuHeight - 8,
+    );
+    setFolderMenuAnchor({ folder, left, top });
+  };
+
   const handleCreateProject = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setCreating(true);
@@ -262,14 +401,144 @@ export default function ProjectsPage() {
       const res = await api.createDeck({
         title: newTitle.trim() || 'โปรเจกต์ใหม่ · Untitled',
         withStarterSlides,
+        folderId: newFolderId || null,
       });
       setNewDialogOpen(false);
       setNewTitle('');
       navigate(`/edit/${res.deck.id}`);
-    } catch {
-      showToast('สร้างโปรเจกต์ไม่สำเร็จ', 'danger');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'สร้างโปรเจกต์ไม่สำเร็จ', 'danger');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCreateFolder = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const clean = newFolderName.trim();
+    if (!clean) {
+      showToast('กรุณากรอกชื่อโฟลเดอร์', 'warning');
+      return;
+    }
+    setCreatingFolder(true);
+    try {
+      const res = await api.createFolder(clean);
+      setFolders((prev) => [res.folder, ...prev]);
+      setNewFolderDialogOpen(false);
+      setNewFolderName('');
+      showToast(`สร้างโฟลเดอร์ "${res.folder.name}" แล้ว`, 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'สร้างโฟลเดอร์ไม่สำเร็จ', 'danger');
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
+
+  const handleRenameFolderSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!renameFolderTarget) return;
+    const clean = renameFolderValue.trim();
+    if (!clean || clean === renameFolderTarget.name) {
+      setRenameFolderTarget(null);
+      return;
+    }
+    setRenamingFolder(true);
+    try {
+      const res = await api.renameFolder(renameFolderTarget.id, clean);
+      setFolders((prev) => prev.map((f) => (f.id === res.folder.id ? res.folder : f)));
+      setRenameFolderTarget(null);
+      setRenameFolderValue('');
+      showToast('เปลี่ยนชื่อโฟลเดอร์แล้ว', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'เปลี่ยนชื่อโฟลเดอร์ไม่สำเร็จ', 'danger');
+    } finally {
+      setRenamingFolder(false);
+    }
+  };
+
+  const handleDeleteFolderConfirm = async () => {
+    if (!deleteFolderTarget) return;
+    setDeletingFolder(true);
+    const targetId = deleteFolderTarget.id;
+    try {
+      await api.deleteFolder(targetId);
+      setFolders((prev) => prev.filter((f) => f.id !== targetId));
+      setDecks((prev) =>
+        prev.map((d) => (d.folderId === targetId ? { ...d, folderId: null } : d)),
+      );
+      if (activeFolderId === targetId) {
+        setActiveFolderId(null);
+      }
+      setDeleteFolderTarget(null);
+      showToast('ลบโฟลเดอร์แล้ว โปรเจกต์ทั้งหมดถูกย้ายกลับไปหน้าหลัก', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'ลบโฟลเดอร์ไม่สำเร็จ', 'danger');
+    } finally {
+      setDeletingFolder(false);
+    }
+  };
+
+  const openTransferDialog = (mode: 'move' | 'copy', deck: DeckSummary) => {
+    setMenuAnchor(null);
+    setTransferState({ mode, deck });
+    setTransferTargetFolderId(deck.folderId ?? '');
+    setInlineFolderCreating(false);
+    setInlineFolderName('');
+  };
+
+  const handleCreateInlineFolder = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const clean = inlineFolderName.trim();
+    if (!clean) {
+      showToast('กรุณากรอกชื่อโฟลเดอร์', 'warning');
+      return;
+    }
+    setSavingInlineFolder(true);
+    try {
+      const res = await api.createFolder(clean);
+      setFolders((prev) => [res.folder, ...prev]);
+      setTransferTargetFolderId(res.folder.id);
+      setInlineFolderCreating(false);
+      setInlineFolderName('');
+      showToast(`สร้างโฟลเดอร์ "${res.folder.name}" แล้ว`, 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'สร้างโฟลเดอร์ไม่สำเร็จ', 'danger');
+    } finally {
+      setSavingInlineFolder(false);
+    }
+  };
+
+  const handleTransferConfirm = async () => {
+    if (!transferState) return;
+    setTransferring(true);
+    const targetFolderId = transferTargetFolderId || null;
+    try {
+      if (transferState.mode === 'move') {
+        const full = await api.getDeck(transferState.deck.id);
+        await api.patchDeck(transferState.deck.id, {
+          version: full.deck.version,
+          folderId: targetFolderId,
+        });
+        await loadDecks();
+        setTransferState(null);
+        showToast('ย้ายโปรเจกต์เรียบร้อยแล้ว', 'success');
+      } else {
+        await api.duplicateDeck(transferState.deck.id, { folderId: targetFolderId });
+        await loadDecks();
+        setTransferState(null);
+        showToast('คัดลอกโปรเจกต์เรียบร้อยแล้ว', 'success');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof ApiError
+          ? err.message
+          : transferState.mode === 'move'
+            ? 'ย้ายโปรเจกต์ไม่สำเร็จ'
+            : 'คัดลอกโปรเจกต์ไม่สำเร็จ',
+        'danger',
+      );
+    } finally {
+      setTransferring(false);
     }
   };
 
@@ -321,11 +590,7 @@ export default function ProjectsPage() {
 
           <button
             type="button"
-            onClick={() => {
-              setNewTitle('');
-              setWithStarterSlides(true);
-              setNewDialogOpen(true);
-            }}
+            onClick={() => openNewProjectDialog()}
             className="w-full h-10 px-4 rounded-full bg-[#101834] hover:bg-[#1E294D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
@@ -347,7 +612,10 @@ export default function ProjectsPage() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setNavFilter(item.id)}
+                  onClick={() => {
+                    setNavFilter(item.id);
+                    setActiveFolderId(null);
+                  }}
                   className={`h-9 px-3 rounded-lg text-sm font-medium inline-flex items-center gap-2.5 whitespace-nowrap cursor-pointer transition-colors ${
                     active
                       ? 'bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] font-semibold'
@@ -409,13 +677,24 @@ export default function ProjectsPage() {
 
         {/* Top Bar */}
         <header className="px-6 py-5 bg-[var(--ml-canvas)] border-b border-[var(--ml-divider)] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="m-0 text-2xl font-bold text-[var(--ml-ink)]">
               {sectionHeading}
             </h1>
             <span className="text-sm text-[var(--ml-muted)] tabular-nums">
               ({filteredDecks.length})
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderName('');
+                setNewFolderDialogOpen(true);
+              }}
+              className="h-8 px-3.5 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-[var(--ml-ink)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New folder</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -486,69 +765,268 @@ export default function ProjectsPage() {
         </header>
 
         {/* Projects Grid / List */}
-        <main className="flex-1 p-6 overflow-y-auto">
+        <main className="flex-1 p-6 overflow-y-auto space-y-7">
+          {/* Breadcrumb Bar inside a folder */}
+          {showBreadcrumb && activeFolder && (
+            <div className="rounded-2xl bg-white border border-[var(--ml-divider)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-[var(--shadow-1)]">
+              <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveFolderId(null)}
+                  className="inline-flex items-center gap-1.5 font-semibold text-[var(--ml-primary)] hover:underline cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                  <span>หน้าหลัก</span>
+                </button>
+                <span className="text-[var(--ml-muted)]">/</span>
+                <span className="inline-flex items-center gap-2 font-bold text-[var(--ml-ink)] truncate">
+                  <Folder className="w-4 h-4 text-[#F5A623] fill-[#F5A623] shrink-0" aria-hidden="true" />
+                  <span className="truncate">{activeFolder.name}</span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openNewProjectDialog(activeFolder.id)}
+                  className="h-8 px-3.5 rounded-full bg-[#101834] hover:bg-[#1E294D] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>New Project ในโฟลเดอร์นี้</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameFolderTarget(activeFolder);
+                    setRenameFolderValue(activeFolder.name);
+                  }}
+                  className="h-8 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>เปลี่ยนชื่อโฟลเดอร์</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteFolderTarget(activeFolder)}
+                  className="h-8 px-3 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-danger-soft)] hover:text-[var(--ml-danger)] text-xs font-semibold text-[var(--ml-ink-2)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>ลบโฟลเดอร์</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Folders Section (Mentimeter Home style) */}
+          {!loading && showFolderSection && (
+            <section aria-label="โฟลเดอร์โปรเจกต์" className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="m-0 text-sm font-bold text-[var(--ml-ink)]">
+                  Folders ({folders.length})
+                </h2>
+                {folders.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewFolderName('');
+                      setNewFolderDialogOpen(true);
+                    }}
+                    className="text-xs font-semibold text-[var(--ml-primary)] hover:underline cursor-pointer"
+                  >
+                    + สร้างโฟลเดอร์แรก
+                  </button>
+                )}
+              </div>
+
+              {folders.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {folders.map((folder) => {
+                    const count = folderCounts.get(folder.id) ?? folder.projectCount ?? 0;
+                    return (
+                      <div
+                        key={folder.id}
+                        className="group relative rounded-xl bg-white border border-[var(--ml-divider)] shadow-[var(--shadow-1)] hover:border-[var(--ml-primary)] hover:shadow-[var(--shadow-2)] transition-all px-4 py-3 flex items-center justify-between gap-3"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setActiveFolderId(folder.id)}
+                          className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                        >
+                          <span className="w-9 h-9 rounded-lg bg-[#FEF6E6] inline-flex items-center justify-center shrink-0">
+                            <Folder
+                              className="w-5 h-5 text-[#F5A623] fill-[#F5A623]"
+                              aria-hidden="true"
+                            />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-[var(--ml-ink)] truncate group-hover:text-[var(--ml-primary)]">
+                              {folder.name}
+                            </div>
+                            <div className="text-[11px] text-[var(--ml-muted)] tabular-nums">
+                              {count} โปรเจกต์
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-folder-menu-trigger="true"
+                          aria-label={`เมนูโฟลเดอร์ ${folder.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openFolderMenu(folder, e.currentTarget);
+                          }}
+                          className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--ml-ink-2)] hover:bg-[var(--ml-surface-hover)] cursor-pointer shrink-0"
+                        >
+                          <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Projects Section */}
           {loading ? (
             <div className="py-16 text-center text-sm text-[var(--ml-muted)]">
               กำลังโหลดโปรเจกต์ของคุณ…
             </div>
-          ) : filteredDecks.length === 0 ? (
-            <div className="max-w-md mx-auto my-12 rounded-2xl bg-white p-8 text-center shadow-[var(--shadow-1)] space-y-4">
-              <div className="text-lg font-bold text-[var(--ml-ink)]">
-                {searchQuery ? 'ไม่พบโปรเจกต์ที่ค้นหา' : 'ยังไม่มีโปรเจกต์ในหมวดนี้'}
-              </div>
-              <p className="m-0 text-sm text-[var(--ml-muted)]">
-                สร้างโปรเจกต์ใหม่เพื่อเริ่มทำ Word Cloud และ Multiple Choice แบบเรียลไทม์
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewTitle('');
-                  setWithStarterSlides(true);
-                  setNewDialogOpen(true);
-                }}
-                className="h-10 px-5 rounded-full bg-[#101834] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                New Project
-              </button>
-            </div>
-          ) : viewMode === 'grid' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-              {filteredDecks.map((d) => (
-                <article
-                  key={d.id}
-                  className="group flex flex-col"
-                >
-                  {/* 16:9 white preview card */}
+          ) : (
+            <section aria-label="รายการโปรเจกต์" className="space-y-3">
+              {showFolderSection && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="m-0 text-sm font-bold text-[var(--ml-ink)]">
+                    Projects ({rootFolderFilter === 'outside' ? `นอกโฟลเดอร์ · ${filteredDecks.length}` : `ทั้งหมด · ${filteredDecks.length}`})
+                  </h2>
                   <div
-                    onClick={() => navigate(`/edit/${d.id}`)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        navigate(`/edit/${d.id}`);
-                      }
-                    }}
-                    className="relative aspect-[16/9] rounded-xl bg-white border border-[var(--ml-divider)] shadow-[var(--shadow-1)] hover:border-[var(--ml-primary)] hover:shadow-[var(--shadow-2)] transition-all p-4 flex flex-col justify-between cursor-pointer overflow-hidden"
+                    role="group"
+                    aria-label="ตัวกรองโฟลเดอร์ของโปรเจกต์"
+                    className="inline-flex rounded-full border border-[var(--ml-divider)] bg-white p-0.5 text-xs font-semibold"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums">
-                        รหัส {formatRoomCode(d.roomCode)}
-                      </span>
-                      <BrandLogo size={16} />
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs text-[var(--ml-muted)]">
-                      <span className="tabular-nums">{d.slideCount} สไลด์</span>
-                      {d.isLive && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold">
-                          <Radio className="w-3 h-3" aria-hidden="true" />
-                          LIVE
-                        </span>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      aria-pressed={rootFolderFilter === 'outside'}
+                      onClick={() => setRootFolderFilter('outside')}
+                      className={`px-3 py-1 rounded-full cursor-pointer transition-colors ${
+                        rootFolderFilter === 'outside'
+                          ? 'bg-[#101834] text-white'
+                          : 'text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)]'
+                      }`}
+                    >
+                      เฉพาะนอกโฟลเดอร์
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rootFolderFilter === 'all'}
+                      onClick={() => setRootFolderFilter('all')}
+                      className={`px-3 py-1 rounded-full cursor-pointer transition-colors ${
+                        rootFolderFilter === 'all'
+                          ? 'bg-[#101834] text-white'
+                          : 'text-[var(--ml-ink-2)] hover:text-[var(--ml-ink)]'
+                      }`}
+                    >
+                      ทั้งหมด
+                    </button>
                   </div>
+                </div>
+              )}
+
+              {filteredDecks.length === 0 ? (
+                <div className="max-w-md mx-auto my-8 rounded-2xl bg-white p-8 text-center shadow-[var(--shadow-1)] space-y-4">
+                  <div className="text-lg font-bold text-[var(--ml-ink)]">
+                    {searchQuery
+                      ? 'ไม่พบโปรเจกต์ที่ค้นหา'
+                      : showBreadcrumb && activeFolder
+                        ? `ยังไม่มีโปรเจกต์ในโฟลเดอร์ "${activeFolder.name}"`
+                        : showFolderSection && rootFolderFilter === 'outside' && decks.length > 0
+                          ? 'ไม่มีโปรเจกต์นอกโฟลเดอร์'
+                          : 'ยังไม่มีโปรเจกต์ในหมวดนี้'}
+                  </div>
+                  <p className="m-0 text-sm text-[var(--ml-muted)]">
+                    {showFolderSection && rootFolderFilter === 'outside' && decks.length > 0
+                      ? 'โปรเจกต์ของคุณถูกจัดเก็บไว้ในโฟลเดอร์แล้ว หรือสร้างโปรเจกต์ใหม่ได้ทันที'
+                      : 'สร้างโปรเจกต์ใหม่เพื่อเริ่มทำ Word Cloud, Multiple Choice และ Quiz แบบเรียลไทม์'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {showFolderSection && rootFolderFilter === 'outside' && decks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRootFolderFilter('all')}
+                        className="h-10 px-4 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-sm font-semibold cursor-pointer"
+                      >
+                        ดูโปรเจกต์ทั้งหมด ({decks.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openNewProjectDialog()}
+                      className="h-10 px-5 rounded-full bg-[#101834] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" aria-hidden="true" />
+                      New Project
+                    </button>
+                  </div>
+                </div>
+              ) : viewMode === 'grid' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {filteredDecks.map((d) => {
+                    const cardFolder = d.folderId ? folderMap.get(d.folderId) : undefined;
+                    const showFolderBadge = Boolean(cardFolder && (activeFolderId === null || isSearching));
+                    return (
+                      <article key={d.id} className="group flex flex-col">
+                        {/* 16:9 white preview card */}
+                        <div
+                          onClick={() => navigate(`/edit/${d.id}`)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              navigate(`/edit/${d.id}`);
+                            }
+                          }}
+                          className="relative aspect-[16/9] rounded-xl bg-white border border-[var(--ml-divider)] shadow-[var(--shadow-1)] hover:border-[var(--ml-primary)] hover:shadow-[var(--shadow-2)] transition-all p-4 flex flex-col justify-between cursor-pointer overflow-hidden"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="px-2.5 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums">
+                              รหัส {formatRoomCode(d.roomCode)}
+                            </span>
+                            <BrandLogo size={16} />
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-xs text-[var(--ml-muted)]">
+                            <span className="tabular-nums">{d.slideCount} สไลด์</span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {showFolderBadge && cardFolder && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setNavFilter('home');
+                                    setSearchQuery('');
+                                    setActiveFolderId(cardFolder.id);
+                                  }}
+                                  title={`อยู่ในโฟลเดอร์ ${cardFolder.name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF6E6] text-[#B45309] text-[11px] font-semibold max-w-[130px] truncate hover:bg-[#FDE8C3] cursor-pointer"
+                                >
+                                  <Folder
+                                    className="w-3 h-3 text-[#F5A623] fill-[#F5A623] shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{cardFolder.name}</span>
+                                </button>
+                              )}
+                              {d.isLive && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold shrink-0">
+                                  <Radio className="w-3 h-3" aria-hidden="true" />
+                                  LIVE
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
 
                   {/* Card Footer */}
                   <div className="mt-2.5 flex items-start justify-between gap-1.5 px-0.5">
@@ -654,11 +1132,15 @@ export default function ProjectsPage() {
                     </button>
                   </div>
                 </article>
-              ))}
+                    );
+                  })}
             </div>
           ) : (
             <div className="rounded-2xl bg-white border border-[var(--ml-divider)] divide-y divide-[var(--ml-divider)] shadow-[var(--shadow-1)]">
-              {filteredDecks.map((d) => (
+              {filteredDecks.map((d) => {
+                const cardFolder = d.folderId ? folderMap.get(d.folderId) : undefined;
+                const showFolderBadge = Boolean(cardFolder && (activeFolderId === null || isSearching));
+                return (
                 <div
                   key={d.id}
                   className="px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--ml-surface-hover)]/40"
@@ -733,6 +1215,20 @@ export default function ProjectsPage() {
                       <span className="px-2 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums shrink-0">
                         {formatRoomCode(d.roomCode)}
                       </span>
+                      {showFolderBadge && cardFolder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNavFilter('home');
+                            setSearchQuery('');
+                            setActiveFolderId(cardFolder.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF6E6] text-[#B45309] text-[11px] font-semibold max-w-[150px] truncate hover:bg-[#FDE8C3] cursor-pointer shrink-0"
+                        >
+                          <Folder className="w-3 h-3 text-[#F5A623] fill-[#F5A623] shrink-0" aria-hidden="true" />
+                          <span className="truncate">{cardFolder.name}</span>
+                        </button>
+                      )}
                       {d.isLive && (
                         <span className="px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold shrink-0">
                           LIVE
@@ -765,8 +1261,11 @@ export default function ProjectsPage() {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
+          )}
+            </section>
           )}
         </main>
       </div>
@@ -784,7 +1283,7 @@ export default function ProjectsPage() {
               top: `${menuAnchor.top}px`,
               zIndex: 60,
             }}
-            className="w-52 rounded-xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-1.5 text-xs font-medium text-[var(--ml-ink)]"
+            className="w-56 rounded-xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-1.5 text-xs font-medium text-[var(--ml-ink)]"
           >
             <button
               type="button"
@@ -852,6 +1351,28 @@ export default function ProjectsPage() {
               แชร์ / Collaborate &amp; Logs
             </button>
 
+            <hr className="my-1 border-0 border-t border-[var(--ml-divider)]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => openTransferDialog('move', menuAnchor.deck)}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <FolderInput className="w-4 h-4" aria-hidden="true" />
+              ย้ายไปโฟลเดอร์… (Move)
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => openTransferDialog('copy', menuAnchor.deck)}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <FolderPlus className="w-4 h-4" aria-hidden="true" />
+              คัดลอกไปโฟลเดอร์… (Copy)
+            </button>
+
             <button
               type="button"
               role="menuitem"
@@ -863,7 +1384,7 @@ export default function ProjectsPage() {
               className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
             >
               <Copy className="w-4 h-4" aria-hidden="true" />
-              ทำสำเนา
+              ทำสำเนาทันที
             </button>
 
             {menuAnchor.deck.myRole === 'owner' && (
@@ -884,6 +1405,69 @@ export default function ProjectsPage() {
                 </button>
               </>
             )}
+          </div>,
+          document.body,
+        )}
+
+      {/* Portal-rendered folder ... menu */}
+      {folderMenuAnchor &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={folderMenuRef}
+            role="menu"
+            style={{
+              position: 'fixed',
+              left: `${folderMenuAnchor.left}px`,
+              top: `${folderMenuAnchor.top}px`,
+              zIndex: 60,
+            }}
+            className="w-48 rounded-xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-1.5 text-xs font-medium text-[var(--ml-ink)]"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const folder = folderMenuAnchor.folder;
+                setFolderMenuAnchor(null);
+                setActiveFolderId(folder.id);
+              }}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Folder className="w-4 h-4 text-[#F5A623] fill-[#F5A623]" aria-hidden="true" />
+              เปิดโฟลเดอร์
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const folder = folderMenuAnchor.folder;
+                setFolderMenuAnchor(null);
+                setRenameFolderTarget(folder);
+                setRenameFolderValue(folder.name);
+              }}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Pencil className="w-4 h-4" aria-hidden="true" />
+              เปลี่ยนชื่อโฟลเดอร์
+            </button>
+
+            <hr className="my-1 border-0 border-t border-[var(--ml-divider)]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const folder = folderMenuAnchor.folder;
+                setFolderMenuAnchor(null);
+                setDeleteFolderTarget(folder);
+              }}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-danger-soft)] text-[var(--ml-danger)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              ลบโฟลเดอร์
+            </button>
           </div>,
           document.body,
         )}
@@ -916,6 +1500,28 @@ export default function ProjectsPage() {
             />
           </div>
 
+          <div>
+            <label
+              htmlFor="new-project-folder"
+              className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
+            >
+              ตำแหน่งที่เก็บ · Folder
+            </label>
+            <select
+              id="new-project-folder"
+              value={newFolderId}
+              onChange={(e) => setNewFolderId(e.target.value)}
+              className="ml-field-input w-full text-sm cursor-pointer"
+            >
+              <option value="">นอกโฟลเดอร์ (หน้าหลัก / Root)</option>
+              {folders.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  📁 {folder.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <label className="flex items-start gap-2.5 text-sm text-[var(--ml-ink)] cursor-pointer">
             <input
               type="checkbox"
@@ -943,6 +1549,302 @@ export default function ProjectsPage() {
             </button>
           </div>
         </form>
+      </NativeDialog>
+
+      {/* + New Folder Native Dialog */}
+      <NativeDialog
+        open={newFolderDialogOpen}
+        onClose={() => setNewFolderDialogOpen(false)}
+        title="สร้างโฟลเดอร์ใหม่ · New Folder"
+        className="w-[400px]"
+        bodyClassName="p-6"
+      >
+        <form onSubmit={(e) => void handleCreateFolder(e)} className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor="new-folder-name"
+              className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
+            >
+              ชื่อโฟลเดอร์
+            </label>
+            <input
+              id="new-folder-name"
+              type="text"
+              autoFocus
+              required
+              maxLength={60}
+              placeholder="เช่น วิชาทันตกรรมชุมชน 2569"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              className="ml-field-input w-full text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setNewFolderDialogOpen(false)}
+              className="h-10 px-5 rounded-full border border-[var(--ml-divider)] bg-white text-sm font-semibold cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={creatingFolder || !newFolderName.trim()}
+              className="h-10 px-5 rounded-full bg-[#101834] hover:bg-[#1E294D] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+            >
+              {creatingFolder ? 'กำลังสร้าง…' : 'สร้างโฟลเดอร์'}
+            </button>
+          </div>
+        </form>
+      </NativeDialog>
+
+      {/* Rename Folder Native Dialog */}
+      <NativeDialog
+        open={renameFolderTarget !== null}
+        onClose={() => setRenameFolderTarget(null)}
+        title="เปลี่ยนชื่อโฟลเดอร์"
+        className="w-[400px]"
+        bodyClassName="p-6"
+      >
+        <form onSubmit={(e) => void handleRenameFolderSubmit(e)} className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor="rename-folder-input"
+              className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
+            >
+              ชื่อโฟลเดอร์ใหม่
+            </label>
+            <input
+              id="rename-folder-input"
+              type="text"
+              autoFocus
+              required
+              maxLength={60}
+              value={renameFolderValue}
+              onChange={(e) => setRenameFolderValue(e.target.value)}
+              className="ml-field-input w-full text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setRenameFolderTarget(null)}
+              className="h-10 px-5 rounded-full border border-[var(--ml-divider)] bg-white text-sm font-semibold cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={renamingFolder || !renameFolderValue.trim()}
+              className="h-10 px-5 rounded-full bg-[var(--ml-primary)] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+            >
+              {renamingFolder ? 'กำลังบันทึก…' : 'บันทึกชื่อ'}
+            </button>
+          </div>
+        </form>
+      </NativeDialog>
+
+      {/* Delete Folder Confirmation */}
+      <NativeDialog
+        open={deleteFolderTarget !== null}
+        onClose={() => setDeleteFolderTarget(null)}
+        title="ลบโฟลเดอร์นี้?"
+        closedBy="closerequest"
+        className="w-[420px]"
+        bodyClassName="p-6"
+      >
+        <p className="mt-3 text-sm text-[var(--ml-ink-2)] leading-[1.6]">
+          โฟลเดอร์ <strong>{deleteFolderTarget?.name}</strong> จะถูกลบ โดยโปรเจกต์ทั้งหมดภายในจะถูกย้ายกลับไปที่หน้าหลัก (นอกโฟลเดอร์) อย่างปลอดภัย ไม่ถูกลบ
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setDeleteFolderTarget(null)}
+            className="h-10 px-5 rounded-full border border-[var(--ml-divider)] bg-white text-sm font-semibold cursor-pointer"
+          >
+            ยกเลิก
+          </button>
+          <button
+            type="button"
+            disabled={deletingFolder}
+            onClick={() => void handleDeleteFolderConfirm()}
+            className="h-10 px-5 rounded-full bg-[var(--ml-danger)] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            {deletingFolder ? 'กำลังลบ…' : 'ลบโฟลเดอร์'}
+          </button>
+        </div>
+      </NativeDialog>
+
+      {/* Move / Copy Project Across Folders Dialog */}
+      <NativeDialog
+        open={transferState !== null}
+        onClose={() => setTransferState(null)}
+        title={
+          transferState?.mode === 'move'
+            ? 'ย้ายโปรเจกต์ไปโฟลเดอร์…'
+            : 'คัดลอกโปรเจกต์ไปโฟลเดอร์…'
+        }
+        className="w-[460px]"
+        bodyClassName="p-6"
+      >
+        {transferState && (
+          <div className="mt-3 space-y-4">
+            <div className="text-xs text-[var(--ml-muted)] truncate">
+              โปรเจกต์: <strong className="text-[var(--ml-ink)]">{transferState.deck.title}</strong>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="เลือกปลายทาง"
+              className="max-h-64 overflow-y-auto space-y-2 pr-1"
+            >
+              {/* Root / Outside folders */}
+              {(() => {
+                const isSelected = transferTargetFolderId === '';
+                const isCurrent = !transferState.deck.folderId;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => setTransferTargetFolderId('')}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]'
+                        : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Home className="w-4 h-4 text-[var(--ml-ink-2)] shrink-0" aria-hidden="true" />
+                      <span className="text-sm font-semibold text-[var(--ml-ink)] truncate">
+                        นอกโฟลเดอร์ (หน้าหลัก)
+                      </span>
+                    </div>
+                    {isCurrent && (
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--ml-workspace)] text-[var(--ml-muted)] text-[11px] font-semibold shrink-0">
+                        ตำแหน่งปัจจุบัน
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
+
+              {/* User folders */}
+              {folders.map((folder) => {
+                const isSelected = transferTargetFolderId === folder.id;
+                const isCurrent = transferState.deck.folderId === folder.id;
+                const count = folderCounts.get(folder.id) ?? folder.projectCount ?? 0;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => setTransferTargetFolderId(folder.id)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]'
+                        : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Folder
+                        className="w-4 h-4 text-[#F5A623] fill-[#F5A623] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="text-sm font-semibold text-[var(--ml-ink)] truncate">
+                        {folder.name}
+                      </span>
+                      <span className="text-[11px] text-[var(--ml-muted)] tabular-nums shrink-0">
+                        ({count})
+                      </span>
+                    </div>
+                    {isCurrent && (
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--ml-workspace)] text-[var(--ml-muted)] text-[11px] font-semibold shrink-0">
+                        ตำแหน่งปัจจุบัน
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Quick inline + สร้างโฟลเดอร์ใหม่ */}
+            {inlineFolderCreating ? (
+              <form
+                onSubmit={(e) => void handleCreateInlineFolder(e)}
+                className="flex items-center gap-2 p-2.5 rounded-xl bg-[var(--ml-workspace)]"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={60}
+                  placeholder="ชื่อโฟลเดอร์ใหม่…"
+                  value={inlineFolderName}
+                  onChange={(e) => setInlineFolderName(e.target.value)}
+                  className="ml-field-input h-8 px-2.5 text-xs flex-1 min-w-0 bg-white"
+                />
+                <button
+                  type="submit"
+                  disabled={savingInlineFolder || !inlineFolderName.trim()}
+                  className="h-8 px-3 rounded-full bg-[#101834] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {savingInlineFolder ? 'กำลังสร้าง…' : 'สร้าง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInlineFolderCreating(false);
+                    setInlineFolderName('');
+                  }}
+                  className="h-8 px-2.5 rounded-full text-xs text-[var(--ml-ink-2)] hover:bg-white cursor-pointer shrink-0"
+                >
+                  ยกเลิก
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setInlineFolderCreating(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ml-primary)] hover:underline cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>สร้างโฟลเดอร์ใหม่</span>
+              </button>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ml-divider)]">
+              <button
+                type="button"
+                onClick={() => setTransferState(null)}
+                className="h-10 px-5 rounded-full border border-[var(--ml-divider)] bg-white text-sm font-semibold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={
+                  transferring ||
+                  (transferState.mode === 'move' &&
+                    (transferTargetFolderId || null) === (transferState.deck.folderId ?? null))
+                }
+                onClick={() => void handleTransferConfirm()}
+                className="h-10 px-5 rounded-full bg-[#101834] hover:bg-[#1E294D] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+              >
+                {transferring
+                  ? transferState.mode === 'move'
+                    ? 'กำลังย้าย…'
+                    : 'กำลังคัดลอก…'
+                  : transferState.mode === 'move'
+                    ? 'ย้ายโปรเจกต์'
+                    : 'คัดลอกโปรเจกต์'}
+              </button>
+            </div>
+          </div>
+        )}
       </NativeDialog>
 
       {/* Collaborate & Logs Dialog */}

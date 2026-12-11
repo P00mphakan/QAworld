@@ -12,6 +12,7 @@ export type SessionId = string;
 export type ParticipantId = string;
 export type SubmissionId = string;
 export type UserId = string;
+export type FolderId = string;
 /** Exactly 6 ASCII digits, e.g. "123456" (displayed "123 456"). */
 export type RoomCode = string;
 
@@ -57,6 +58,15 @@ export interface ProjectLogEntry {
   ts: number;
 }
 
+export interface ProjectFolder {
+  id: FolderId;
+  name: string;
+  ownerId: UserId;
+  createdAt: number;
+  updatedAt: number;
+  projectCount?: number;
+}
+
 // ───────────────────────────── Deck & slides ─────────────────────────────
 export interface Deck {
   id: DeckId;
@@ -64,6 +74,7 @@ export interface Deck {
   roomCode: RoomCode;
   ownerId: UserId;
   ownerName: string;
+  folderId?: FolderId | null;
   collaborators: ProjectCollaborator[];
   slides: Slide[];
   settings: DeckSettings;
@@ -589,6 +600,7 @@ export type ErrorCode =
   | 'USERNAME_TAKEN'
   | 'INVALID_CREDENTIALS'
   | 'ALREADY_COLLABORATOR'
+  | 'FOLDER_NOT_FOUND'
   | 'INTERNAL';
 
 export interface ApiErrorBody {
@@ -674,6 +686,7 @@ export interface DeckSummary {
   roomCode: RoomCode;
   ownerId: UserId;
   ownerName: string;
+  folderId?: FolderId | null;
   collaboratorCount: number;
   myRole: 'owner' | 'collaborator';
   slideCount: number;
@@ -685,12 +698,32 @@ export interface DeckSummary {
 export interface CreateDeckRequest {
   title?: string;
   withStarterSlides?: boolean;
+  folderId?: FolderId | null;
 }
 
 export interface PatchDeckRequest {
   version: number;
   title?: string;
+  folderId?: FolderId | null;
   settings?: Partial<DeckSettings>;
+}
+
+export interface DuplicateDeckRequest {
+  folderId?: FolderId | null;
+  title?: string;
+}
+
+export interface CreateFolderRequest {
+  name: string;
+}
+
+export interface PatchFolderRequest {
+  name: string;
+}
+
+export interface FolderListResponse {
+  ok: true;
+  folders: ProjectFolder[];
 }
 
 export interface CreateSlideRequest {

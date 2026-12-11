@@ -3,11 +3,13 @@ import type {
   DeckId,
   DeckSummary,
   FeedItem,
+  FolderId,
   MySlideStatus,
   OptionId,
   Participant,
   ParticipantId,
   PinPoint,
+  ProjectFolder,
   ProjectLogEntry,
   QaAggregate,
   QaSlide,
@@ -95,6 +97,12 @@ export interface DataStore {
   saveDeck(deck: Deck, expectedVersion?: number): Promise<Deck>;
   deleteDeck(id: DeckId): Promise<void>;
   bumpVersion(deckId: DeckId): Promise<number>;
+
+  // Folders
+  listFolders(ownerId: UserId): Promise<ProjectFolder[]>;
+  getFolder(folderId: FolderId): Promise<ProjectFolder | null>;
+  saveFolder(folder: ProjectFolder): Promise<ProjectFolder>;
+  deleteFolder(folderId: FolderId): Promise<void>;
 
   // Project activity logs
   appendProjectLog(entry: ProjectLogEntry): Promise<void>;

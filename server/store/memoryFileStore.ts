@@ -9,12 +9,14 @@ import type {
   DeckId,
   DeckSummary,
   FeedItem,
+  FolderId,
   MultipleChoiceAggregate,
   MySlideStatus,
   OptionId,
   Participant,
   ParticipantId,
   PinPoint,
+  ProjectFolder,
   ProjectLogEntry,
   QaAggregate,
   QaSlide,
@@ -173,10 +175,12 @@ export class MemoryFileStore implements DataStore {
   private readonly logsDir: string;
   private readonly trashDir: string;
   private readonly usersFile: string;
+  private readonly foldersFile: string;
 
   private readonly usersById = new Map<UserId, StoredUser>();
   private readonly userIdByEmail = new Map<string, UserId>();
   private readonly userIdByUsername = new Map<string, UserId>();
+  private readonly folders = new Map<FolderId, ProjectFolder>();
   private readonly projectLogs = new Map<DeckId, ProjectLogEntry[]>(); // newest first
 
   private readonly decks = new Map<DeckId, Deck>();
@@ -190,6 +194,7 @@ export class MemoryFileStore implements DataStore {
   private readonly deckWriteTimers = new Map<DeckId, NodeJS.Timeout>();
   private readonly deckWriteChains = new Map<DeckId, Promise<void>>();
   private usersWriteChain: Promise<void> = Promise.resolve();
+  private foldersWriteChain: Promise<void> = Promise.resolve();
   private readonly logWriteChains = new Map<DeckId, Promise<void>>();
   private readonly ndjsonBuffers = new Map<string, string[]>(); // `${deckId}:${sessionId}`
   private readonly ndjsonFlushTimers = new Map<string, NodeJS.Timeout>();
@@ -205,6 +210,7 @@ export class MemoryFileStore implements DataStore {
     this.logsDir = path.join(this.dataDir, 'logs');
     this.trashDir = path.join(this.dataDir, 'trash');
     this.usersFile = path.join(this.dataDir, 'users.json');
+    this.foldersFile = path.join(this.dataDir, 'folders.json');
 
     let canWrite = false;
     if (!process.env.VERCEL) {
@@ -249,6 +255,20 @@ export class MemoryFileStore implements DataStore {
         }
       } catch {
         // No users.json yet
+      }
+
+      try {
+        const foldersRaw = await fsp.readFile(this.foldersFile, 'utf8');
+        const parsedFolders = JSON.parse(foldersRaw) as ProjectFolder[];
+        if (Array.isArray(parsedFolders)) {
+          for (const f of parsedFolders) {
+            if (f && typeof f.id === 'string' && typeof f.ownerId === 'string') {
+              this.folders.set(f.id, f);
+            }
+          }
+        }
+      } catch {
+        // No folders.json yet
       }
 
       try {
@@ -703,6 +723,7 @@ export class MemoryFileStore implements DataStore {
     }
     await Promise.all([
       this.usersWriteChain,
+      this.foldersWriteChain,
       ...Array.from(this.logWriteChains.values()),
       ...Array.from(this.deckWriteChains.values()),
       ...Array.from(this.ndjsonWriteChains.values()),
@@ -720,6 +741,51 @@ export class MemoryFileStore implements DataStore {
         await fsp.writeFile(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
         await fsp.rename(tmp, this.usersFile);
       });
+  }
+
+  private persistFolders(): void {
+    if (!this.persistent) return;
+    const snapshot = Array.from(this.folders.values());
+    this.foldersWriteChain = this.foldersWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        const tmp = `${this.foldersFile}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+        await fsp.mkdir(this.dataDir, { recursive: true });
+        await fsp.writeFile(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
+        await fsp.rename(tmp, this.foldersFile);
+      });
+  }
+
+  async listFolders(ownerId: UserId): Promise<ProjectFolder[]> {
+    await this.ensureInitialized();
+    const list: ProjectFolder[] = [];
+    for (const f of this.folders.values()) {
+      if (f.ownerId === ownerId) {
+        list.push(structuredClone(f));
+      }
+    }
+    list.sort((a, b) => b.updatedAt - a.updatedAt);
+    return list;
+  }
+
+  async getFolder(folderId: FolderId): Promise<ProjectFolder | null> {
+    await this.ensureInitialized();
+    const f = this.folders.get(folderId);
+    return f ? structuredClone(f) : null;
+  }
+
+  async saveFolder(folder: ProjectFolder): Promise<ProjectFolder> {
+    await this.ensureInitialized();
+    const copy = structuredClone(folder);
+    this.folders.set(copy.id, copy);
+    this.persistFolders();
+    return structuredClone(copy);
+  }
+
+  async deleteFolder(folderId: FolderId): Promise<void> {
+    await this.ensureInitialized();
+    this.folders.delete(folderId);
+    this.persistFolders();
   }
 
   private toPublicUser(u: StoredUser): UserAccount {
@@ -821,6 +887,7 @@ export class MemoryFileStore implements DataStore {
         roomCode: deck.roomCode,
         ownerId: deck.ownerId,
         ownerName: deck.ownerName,
+        folderId: deck.folderId ?? null,
         collaboratorCount: deck.collaborators.length,
         myRole: isOwner ? 'owner' : 'collaborator',
         slideCount: deck.slides.length,

@@ -6,11 +6,13 @@ import type {
   DeckId,
   DeckSummary,
   FeedItem,
+  FolderId,
   MultipleChoiceAggregate,
   MySlideStatus,
   OptionId,
   Participant,
   ParticipantId,
+  ProjectFolder,
   ProjectLogEntry,
   QaAggregate,
   QaSlide,
@@ -958,6 +960,12 @@ export class UpstashRedisStore implements DataStore {
   private kUnameIdx(): string {
     return 'ml:uname_idx:{auth}';
   }
+  private kFolders(ownerId: UserId): string {
+    return `ml:folders:{${ownerId}}`;
+  }
+  private kFolderOwner(): string {
+    return 'ml:folder_owner:{auth}';
+  }
 
   private toPublicUser(u: StoredUser): UserAccount {
     return {
@@ -1099,6 +1107,7 @@ export class UpstashRedisStore implements DataStore {
       roomCode: d.roomCode,
       ownerId: d.ownerId,
       ownerName: d.ownerName,
+      folderId: d.folderId ?? null,
       collaboratorCount: d.collaborators.length,
       myRole: !userId || d.ownerId === userId ? 'owner' : 'collaborator',
       slideCount: d.slides.length,
@@ -1106,6 +1115,56 @@ export class UpstashRedisStore implements DataStore {
       updatedAt: d.updatedAt,
       responseCount: Number(countResults[idx] ?? 0),
     }));
+  }
+
+  async listFolders(ownerId: UserId): Promise<ProjectFolder[]> {
+    const raws = await this.cmd<string[]>(['HVALS', this.kFolders(ownerId)]);
+    if (!raws || raws.length === 0) return [];
+    const list: ProjectFolder[] = [];
+    for (const raw of raws) {
+      if (typeof raw === 'string' && raw) {
+        try {
+          list.push(JSON.parse(raw) as ProjectFolder);
+        } catch {
+          // Ignore malformed folder entry
+        }
+      }
+    }
+    list.sort((a, b) => b.updatedAt - a.updatedAt);
+    return list;
+  }
+
+  async getFolder(folderId: FolderId): Promise<ProjectFolder | null> {
+    const ownerId = await this.cmd<string | null>(['HGET', this.kFolderOwner(), folderId]);
+    if (!ownerId) return null;
+    const raw = await this.cmd<string | null>(['HGET', this.kFolders(ownerId), folderId]);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as ProjectFolder;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveFolder(folder: ProjectFolder): Promise<ProjectFolder> {
+    const copy = structuredClone(folder);
+    await this.pipeline([
+      ['HSET', this.kFolders(copy.ownerId), copy.id, JSON.stringify(copy)],
+      ['HSET', this.kFolderOwner(), copy.id, copy.ownerId],
+    ]);
+    return structuredClone(copy);
+  }
+
+  async deleteFolder(folderId: FolderId): Promise<void> {
+    const ownerId = await this.cmd<string | null>(['HGET', this.kFolderOwner(), folderId]);
+    if (ownerId) {
+      await this.pipeline([
+        ['HDEL', this.kFolders(ownerId), folderId],
+        ['HDEL', this.kFolderOwner(), folderId],
+      ]);
+    } else {
+      await this.cmd(['HDEL', this.kFolderOwner(), folderId]);
+    }
   }
 
   async appendProjectLog(entry: ProjectLogEntry): Promise<void> {

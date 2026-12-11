@@ -13,7 +13,10 @@ import type {
   DeckId,
   DeckResultsSummaryResponse,
   DeckSummary,
+  DuplicateDeckRequest,
   ErrorCode,
+  FolderId,
+  FolderListResponse,
   HealthResponse,
   JoinRequest,
   JoinResponse,
@@ -23,6 +26,7 @@ import type {
   Paginated,
   PatchDeckRequest,
   PatchSlideRequest,
+  ProjectFolder,
   ProjectLogsResponse,
   QaMarkAnsweredRequest,
   QaUpvoteRequest,
@@ -202,9 +206,32 @@ export const api = {
       method: 'DELETE',
     });
   },
-  duplicateDeck(deckId: DeckId): Promise<{ ok: true; deck: Deck }> {
+  duplicateDeck(deckId: DeckId, body?: DuplicateDeckRequest): Promise<{ ok: true; deck: Deck }> {
     return request(`/api/decks/${encodeURIComponent(deckId)}/duplicate`, {
       method: 'POST',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  },
+
+  // Folders
+  listFolders(): Promise<FolderListResponse> {
+    return request('/api/folders');
+  },
+  createFolder(name: string): Promise<{ ok: true; folder: ProjectFolder }> {
+    return request('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  },
+  renameFolder(folderId: FolderId, name: string): Promise<{ ok: true; folder: ProjectFolder }> {
+    return request(`/api/folders/${encodeURIComponent(folderId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    });
+  },
+  deleteFolder(folderId: FolderId): Promise<{ ok: true }> {
+    return request(`/api/folders/${encodeURIComponent(folderId)}`, {
+      method: 'DELETE',
     });
   },
 

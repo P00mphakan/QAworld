@@ -981,3 +981,20 @@ export function validatePassword(raw: unknown): ValidationResult<string> {
   }
   return { ok: true, value: raw };
 }
+
+export function validateFolderName(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return fail('VALIDATION_FAILED', 'Folder name must be a string', 'name');
+  }
+  const res = normalizeText(raw, 60);
+  if (!res.ok) {
+    return fail(
+      res.code,
+      res.code === 'TEXT_EMPTY'
+        ? 'Folder name is required'
+        : 'Folder name must be at most 60 characters',
+      'name',
+    );
+  }
+  return { ok: true, value: res.text };
+}

@@ -21,6 +21,8 @@ import type {
   AuthMeResponse,
   CsvExportKind,
   Deck,
+  FolderId,
+  FolderListResponse,
   HealthResponse,
   LeaderboardSlide,
   LiveChangedResponse,
@@ -33,6 +35,7 @@ import type {
   Participant,
   PinOnImageSlide,
   ProjectCollaborator,
+  ProjectFolder,
   ProjectLogEntry,
   ProjectLogsResponse,
   PublicRoomState,
@@ -61,6 +64,7 @@ import {
   validateDescription,
   validateDisplayName,
   validateEmail,
+  validateFolderName,
   validateLeaderboardSettings,
   validateMcSettings,
   validateMultipleChoiceSubmission,
@@ -939,6 +943,131 @@ export function createApp(): express.Express {
     res.json({ ok: true });
   });
 
+async function resolveOwnedFolderId(
+  store: DataStore,
+  userId: string,
+  rawFolderId: unknown,
+): Promise<{ folderId: FolderId | null; folderName: string | null }> {
+  if (rawFolderId === null || rawFolderId === '') {
+    return { folderId: null, folderName: null };
+  }
+  if (typeof rawFolderId !== 'string') {
+    throw new AppError('VALIDATION_FAILED', 'folderId must be a string or null', {
+      field: 'folderId',
+    });
+  }
+  const folder = await store.getFolder(rawFolderId);
+  if (!folder) {
+    throw new AppError('FOLDER_NOT_FOUND', 'Folder not found');
+  }
+  if (folder.ownerId !== userId) {
+    throw new AppError('FORBIDDEN', 'You do not own the target folder');
+  }
+  return { folderId: folder.id, folderName: folder.name };
+}
+
+  // ───────────────────────────── Folders ─────────────────────────────
+  app.get(
+    '/api/folders',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const [folders, decks] = await Promise.all([
+        store.listFolders(user.id),
+        store.listDecks(user.id),
+      ]);
+      const counts = new Map<FolderId, number>();
+      for (const d of decks) {
+        if (d.folderId) {
+          counts.set(d.folderId, (counts.get(d.folderId) ?? 0) + 1);
+        }
+      }
+      const enriched: ProjectFolder[] = folders
+        .map((f) => ({ ...f, projectCount: counts.get(f.id) ?? 0 }))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      const body: FolderListResponse = { ok: true, folders: enriched };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    }),
+  );
+
+  app.post(
+    '/api/folders',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as { name?: unknown };
+      const check = validateFolderName(body.name);
+      if (!check.ok) {
+        throw new AppError(check.code, check.message, { field: check.field });
+      }
+      const now = Date.now();
+      const folder: ProjectFolder = {
+        id: crypto.randomUUID(),
+        name: check.value,
+        ownerId: user.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const saved = await store.saveFolder(folder);
+      res.status(201).json({ ok: true, folder: { ...saved, projectCount: 0 } });
+    }),
+  );
+
+  app.patch(
+    '/api/folders/:folderId',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const folder = await store.getFolder(req.params.folderId!);
+      if (!folder) {
+        throw new AppError('FOLDER_NOT_FOUND', 'Folder not found');
+      }
+      if (folder.ownerId !== user.id) {
+        throw new AppError('FORBIDDEN', 'Only folder owner can modify this folder');
+      }
+      const body = (req.body ?? {}) as { name?: unknown };
+      const check = validateFolderName(body.name);
+      if (!check.ok) {
+        throw new AppError(check.code, check.message, { field: check.field });
+      }
+      folder.name = check.value;
+      folder.updatedAt = Date.now();
+      const saved = await store.saveFolder(folder);
+      res.json({ ok: true, folder: saved });
+    }),
+  );
+
+  app.delete(
+    '/api/folders/:folderId',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const folder = await store.getFolder(req.params.folderId!);
+      if (!folder) {
+        throw new AppError('FOLDER_NOT_FOUND', 'Folder not found');
+      }
+      if (folder.ownerId !== user.id) {
+        throw new AppError('FORBIDDEN', 'Only folder owner can delete this folder');
+      }
+      const userDecks = await store.listDecks(user.id);
+      const now = Date.now();
+      for (const summary of userDecks) {
+        if (summary.folderId === folder.id) {
+          const deck = await store.getDeck(summary.id);
+          if (deck && deck.folderId === folder.id) {
+            deck.folderId = null;
+            deck.version += 1;
+            deck.updatedAt = now;
+            await store.saveDeck(deck);
+          }
+        }
+      }
+      await store.deleteFolder(folder.id);
+      res.json({ ok: true });
+    }),
+  );
+
   // ───────────────────────────── Decks & Slides ─────────────────────────────
   app.get(
     '/api/decks',
@@ -956,13 +1085,22 @@ export function createApp(): express.Express {
     ah(async (req, res) => {
       const store = await getReadyStore();
       const user = await requireAuth(req, store);
-      const body = (req.body ?? {}) as { title?: unknown; withStarterSlides?: unknown };
+      const body = (req.body ?? {}) as {
+        title?: unknown;
+        withStarterSlides?: unknown;
+        folderId?: unknown;
+      };
       const rawTitle = body.title;
       let title = 'Untitled Presentation';
       if (rawTitle !== undefined && String(rawTitle).trim() !== '') {
         const check = validateDeckTitle(rawTitle);
         if (!check.ok) throw new AppError(check.code, check.message, { field: check.field });
         title = check.value;
+      }
+
+      let folderId: FolderId | null = null;
+      if (body.folderId !== undefined) {
+        folderId = (await resolveOwnedFolderId(store, user.id, body.folderId)).folderId;
       }
 
       const now = Date.now();
@@ -977,6 +1115,7 @@ export function createApp(): express.Express {
         roomCode,
         ownerId: user.id,
         ownerName: user.displayName,
+        folderId,
         collaborators: [],
         slides,
         settings: { ...DEFAULT_DECK_SETTINGS },
@@ -1040,7 +1179,11 @@ export function createApp(): express.Express {
       const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const expectedVersion = parseExpectedVersion(req);
-      const body = (req.body ?? {}) as { title?: unknown; settings?: unknown };
+      const body = (req.body ?? {}) as {
+        title?: unknown;
+        folderId?: unknown;
+        settings?: unknown;
+      };
 
       if (body.title !== undefined) {
         const titleCheck = validateDeckTitle(body.title);
@@ -1048,6 +1191,16 @@ export function createApp(): express.Express {
           throw new AppError(titleCheck.code, titleCheck.message, { field: titleCheck.field });
         }
         deck.title = titleCheck.value;
+      }
+
+      let movedDetail: string | null = null;
+      if (body.folderId !== undefined) {
+        const prevFolderId = deck.folderId ?? null;
+        const resolved = await resolveOwnedFolderId(store, user.id, body.folderId);
+        if (resolved.folderId !== prevFolderId) {
+          deck.folderId = resolved.folderId;
+          movedDetail = resolved.folderName ?? 'หน้าหลัก (Root)';
+        }
       }
 
       let audienceVisibleChanged = body.title !== undefined;
@@ -1076,13 +1229,18 @@ export function createApp(): express.Express {
       }
 
       const saved = await store.saveDeck(deck, expectedVersion);
-      await logProjectAction(
-        store,
-        saved.id,
-        user,
-        'project_updated',
-        body.title !== undefined ? saved.title : 'Updated settings',
-      );
+      if (movedDetail !== null) {
+        await logProjectAction(store, saved.id, user, 'project_moved', movedDetail);
+      }
+      if (body.title !== undefined || body.settings !== undefined || movedDetail === null) {
+        await logProjectAction(
+          store,
+          saved.id,
+          user,
+          'project_updated',
+          body.title !== undefined ? saved.title : 'Updated settings',
+        );
+      }
       res.json({ ok: true, deck: saved });
     }),
   );
@@ -1104,6 +1262,25 @@ export function createApp(): express.Express {
       const store = await getReadyStore();
       const user = await requireAuth(req, store);
       const { deck: source } = await requireDeckAccess(store, req.params.deckId!, user.id);
+
+      const body = (req.body ?? {}) as { folderId?: unknown; title?: unknown };
+      let title = `${source.title} (Copy)`.slice(0, LIMITS.deckTitleMax);
+      if (body.title !== undefined && String(body.title).trim() !== '') {
+        const titleCheck = validateDeckTitle(body.title);
+        if (!titleCheck.ok) {
+          throw new AppError(titleCheck.code, titleCheck.message, { field: titleCheck.field });
+        }
+        title = titleCheck.value;
+      }
+
+      let targetFolderId: FolderId | null = null;
+      if (body.folderId !== undefined) {
+        targetFolderId = (await resolveOwnedFolderId(store, user.id, body.folderId)).folderId;
+      } else if (source.folderId) {
+        const existingFolder = await store.getFolder(source.folderId);
+        targetFolderId =
+          existingFolder && existingFolder.ownerId === user.id ? existingFolder.id : null;
+      }
 
       const now = Date.now();
       const newSessionId = crypto.randomUUID();
@@ -1134,10 +1311,11 @@ export function createApp(): express.Express {
 
       const copy: Deck = {
         id: crypto.randomUUID(),
-        title: `${source.title} (Copy)`.slice(0, LIMITS.deckTitleMax),
+        title,
         roomCode,
         ownerId: user.id,
         ownerName: user.displayName,
+        folderId: targetFolderId,
         collaborators: [],
         slides: clonedSlides,
         settings: { ...source.settings },
