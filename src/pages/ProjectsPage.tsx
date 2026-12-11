@@ -20,6 +20,9 @@ import {
   LogOut,
   Radio,
   AlertTriangle,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
 import type { Deck, DeckId, DeckSummary, ServerInfoResponse } from '../../shared/types.js';
@@ -88,11 +91,63 @@ export default function ProjectsPage() {
   const [deleteTarget, setDeleteTarget] = useState<DeckSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Inline rename
+  const [renamingId, setRenamingId] = useState<DeckId | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
+
   const [toast, setToast] = useState<ToastItem | null>(null);
 
   const showToast = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     setToast({ id: String(Date.now()), message, tone });
   }, []);
+
+  const startRename = useCallback((d: DeckSummary) => {
+    setMenuAnchor(null);
+    setRenamingId(d.id);
+    setRenameValue(d.title);
+  }, []);
+
+  const cancelRename = useCallback(() => {
+    setRenamingId(null);
+    setRenameValue('');
+  }, []);
+
+  const commitRename = useCallback(
+    async (d: DeckSummary) => {
+      const nextTitle = renameValue.trim();
+      if (!nextTitle || nextTitle === d.title) {
+        cancelRename();
+        return;
+      }
+      setRenaming(true);
+      try {
+        const full = await api.getDeck(d.id);
+        const res = await api.patchDeck(d.id, {
+          version: full.deck.version,
+          title: nextTitle,
+        });
+        setDecks((prev) =>
+          prev.map((item) =>
+            item.id === d.id
+              ? { ...item, title: res.deck.title, updatedAt: res.deck.updatedAt }
+              : item,
+          ),
+        );
+        setRenamingId(null);
+        setRenameValue('');
+        showToast('เปลี่ยนชื่อโปรเจกต์แล้ว', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : 'เปลี่ยนชื่อโปรเจกต์ไม่สำเร็จ',
+          'danger',
+        );
+      } finally {
+        setRenaming(false);
+      }
+    },
+    [renameValue, cancelRename, showToast],
+  );
 
   const loadDecks = useCallback(async () => {
     try {
@@ -496,15 +551,75 @@ export default function ProjectsPage() {
                   </div>
 
                   {/* Card Footer */}
-                  <div className="mt-2.5 flex items-start justify-between gap-2 px-0.5">
+                  <div className="mt-2.5 flex items-start justify-between gap-1.5 px-0.5">
                     <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/edit/${d.id}`)}
-                        className="text-left text-sm font-semibold text-[var(--ml-ink)] hover:text-[var(--ml-primary)] truncate block w-full cursor-pointer"
-                      >
-                        {d.title}
-                      </button>
+                      {renamingId === d.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename(d);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={120}
+                            disabled={renaming}
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelRename();
+                              }
+                            }}
+                            aria-label="แก้ไขชื่อโปรเจกต์"
+                            className="ml-field-input h-7 px-2 py-0 text-sm font-semibold w-full min-w-0"
+                          />
+                          <button
+                            type="submit"
+                            disabled={renaming}
+                            title="บันทึกชื่อ"
+                            aria-label="บันทึกชื่อ"
+                            className="w-7 h-7 rounded-full bg-[var(--ml-primary)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={renaming}
+                            onClick={cancelRename}
+                            title="ยกเลิก"
+                            aria-label="ยกเลิก"
+                            className="w-7 h-7 rounded-full hover:bg-[var(--ml-surface-hover)] text-[var(--ml-ink-2)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/edit/${d.id}`)}
+                            className="text-left text-sm font-semibold text-[var(--ml-ink)] hover:text-[var(--ml-primary)] truncate cursor-pointer min-w-0"
+                          >
+                            {d.title}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startRename(d);
+                            }}
+                            title="เปลี่ยนชื่อโปรเจกต์"
+                            aria-label={`เปลี่ยนชื่อโปรเจกต์ ${d.title}`}
+                            className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--ml-muted)] hover:text-[var(--ml-primary)] hover:bg-[var(--ml-primary-soft)] transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
 
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                         <button
@@ -548,20 +663,78 @@ export default function ProjectsPage() {
                   key={d.id}
                   className="px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--ml-surface-hover)]/40"
                 >
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/edit/${d.id}`)}
-                    className="flex-1 min-w-0 text-left cursor-pointer"
-                  >
+                  <div className="flex-1 min-w-0 text-left">
                     <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-[var(--ml-ink)] truncate">
-                        {d.title}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums">
+                      {renamingId === d.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename(d);
+                          }}
+                          className="flex items-center gap-1.5 flex-1 max-w-md"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={120}
+                            disabled={renaming}
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelRename();
+                              }
+                            }}
+                            aria-label="แก้ไขชื่อโปรเจกต์"
+                            className="ml-field-input h-8 px-2.5 py-0 text-sm font-semibold flex-1 min-w-0"
+                          />
+                          <button
+                            type="submit"
+                            disabled={renaming}
+                            aria-label="บันทึกชื่อ"
+                            className="w-7 h-7 rounded-full bg-[var(--ml-primary)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={renaming}
+                            onClick={cancelRename}
+                            aria-label="ยกเลิก"
+                            className="w-7 h-7 rounded-full hover:bg-[var(--ml-surface-hover)] text-[var(--ml-ink-2)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/edit/${d.id}`)}
+                            className="font-semibold text-sm text-[var(--ml-ink)] hover:text-[var(--ml-primary)] truncate cursor-pointer text-left"
+                          >
+                            {d.title}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startRename(d);
+                            }}
+                            title="เปลี่ยนชื่อโปรเจกต์"
+                            aria-label={`เปลี่ยนชื่อโปรเจกต์ ${d.title}`}
+                            className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--ml-muted)] hover:text-[var(--ml-primary)] hover:bg-[var(--ml-primary-soft)] transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums shrink-0">
                         {formatRoomCode(d.roomCode)}
                       </span>
                       {d.isLive && (
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold shrink-0">
                           LIVE
                         </span>
                       )}
@@ -571,7 +744,7 @@ export default function ProjectsPage() {
                       {d.myRole === 'owner' ? 'เจ้าของ' : `แชร์โดย ${d.ownerName}`} ·{' '}
                       {formatUpdated(d.updatedAt)}
                     </div>
-                  </button>
+                  </div>
 
                   <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -625,6 +798,16 @@ export default function ProjectsPage() {
             >
               <Edit3 className="w-4 h-4" aria-hidden="true" />
               แก้ไข (Edit)
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => startRename(menuAnchor.deck)}
+              className="w-full px-3.5 py-2 text-left hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Pencil className="w-4 h-4" aria-hidden="true" />
+              เปลี่ยนชื่อ (Rename)
             </button>
 
             <button
