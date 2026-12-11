@@ -30,7 +30,9 @@ import type {
   WordCloudAggregate,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
+import { buildDeckResultsSummary } from '../resultsSummary.js';
 import {
+  buildLeaderboardAggregate,
   buildOpenEndedAggregate,
   buildPinOnImageAggregate,
   buildQaAggregate,
@@ -716,7 +718,7 @@ local resp = {
   remaining = remaining
 }
 if payload.pins ~= nil then resp.pins = payload.pins end
-if slideType == 'type_answer' then
+if slideType == 'type_answer' or (slideType == 'pin_on_image' and isCorrectArg ~= '') then
   if isCorrectArg == '1' then
     resp.isCorrect = true
   elseif isCorrectArg == '0' then
@@ -787,6 +789,28 @@ export class UpstashRedisStore implements DataStore {
   private readonly url: string;
   private readonly token: string;
   private readonly loadedShas = new Set<string>();
+  private readonly cache = new Map<string, { val: unknown; exp: number }>();
+
+  private cacheGet<T>(key: string): T | undefined {
+    const entry = this.cache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.exp) {
+      this.cache.delete(key);
+      return undefined;
+    }
+    return entry.val as T;
+  }
+
+  private cacheSet(key: string, val: unknown, ttlMs = 1500): void {
+    if (this.cache.size >= 500) {
+      this.cache.clear();
+    }
+    this.cache.set(key, { val, exp: Date.now() + ttlMs });
+  }
+
+  private cacheDel(key: string): void {
+    this.cache.delete(key);
+  }
 
   constructor(url: string, token: string) {
     this.url = url.replace(/\/+$/, '');
@@ -964,13 +988,20 @@ export class UpstashRedisStore implements DataStore {
         field: 'username',
       });
     }
-    return this.toPublicUser(stored);
+    const pub = this.toPublicUser(stored);
+    this.cacheSet(`u:${pub.id}`, pub);
+    return pub;
   }
 
   async getUserById(id: UserId): Promise<UserAccount | null> {
+    const ck = `u:${id}`;
+    const hit = this.cacheGet<UserAccount | null>(ck);
+    if (hit !== undefined) return hit;
     const raw = await this.cmd<string | null>(['HGET', this.kUsers(), id]);
     if (!raw) return null;
-    return this.toPublicUser(JSON.parse(raw) as StoredUser);
+    const pub = this.toPublicUser(JSON.parse(raw) as StoredUser);
+    this.cacheSet(ck, pub);
+    return pub;
   }
 
   async findUserByIdentifier(identifier: string): Promise<StoredUser | null> {
@@ -1097,14 +1128,24 @@ export class UpstashRedisStore implements DataStore {
   }
 
   async getDeck(id: DeckId): Promise<Deck | null> {
+    const ck = `d:${id}`;
+    const hit = this.cacheGet<Deck>(ck);
+    if (hit !== undefined) return structuredClone(hit);
     const raw = await this.cmd<string | null>(['GET', this.kDeck(id)]);
     if (!raw) return null;
-    return JSON.parse(raw) as Deck;
+    const deck = JSON.parse(raw) as Deck;
+    this.cacheSet(ck, deck);
+    return structuredClone(deck);
   }
 
   async getDeckIdByCode(code: RoomCode): Promise<DeckId | null> {
+    const ck = `c:${code}`;
+    const hit = this.cacheGet<DeckId>(ck);
+    if (hit !== undefined) return hit;
     const id = await this.cmd<string | null>(['GET', this.kCode(code)]);
-    return id || null;
+    if (!id) return null;
+    this.cacheSet(ck, id);
+    return id;
   }
 
   async saveDeck(deck: Deck, expectedVersion?: number): Promise<Deck> {
@@ -1135,8 +1176,12 @@ export class UpstashRedisStore implements DataStore {
     ];
     if (res.oldCode && res.oldCode !== deck.roomCode) {
       pipe.push(['DEL', this.kCode(res.oldCode)]);
+      this.cacheDel(`c:${res.oldCode}`);
     }
     await this.pipeline(pipe);
+    this.cacheDel(`d:${deck.id}`);
+    this.cacheSet(`d:${deck.id}`, structuredClone(deck));
+    this.cacheSet(`c:${deck.roomCode}`, deck.id);
     return structuredClone(deck);
   }
 
@@ -1152,6 +1197,8 @@ export class UpstashRedisStore implements DataStore {
       ['DEL', this.kLogs(id)],
     ];
     await this.pipeline(cmds);
+    this.cacheDel(`d:${id}`);
+    this.cacheDel(`c:${deck.roomCode}`);
   }
 
   async bumpVersion(deckId: DeckId): Promise<number> {
@@ -1279,6 +1326,9 @@ export class UpstashRedisStore implements DataStore {
         remaining: slide.settings.allowChangeAnswer || !has ? 1 : 0,
       };
     }
+    if (slide.type === 'leaderboard') {
+      return { submitted: 0, remaining: 0 };
+    }
     const maxAllowed =
       slide.type === 'open_ended'
         ? slide.settings.allowMultipleSubmissions
@@ -1308,6 +1358,7 @@ export class UpstashRedisStore implements DataStore {
       explicitResponseMs: input.responseMs,
       choiceIds: input.choiceIds,
       text: input.text,
+      pins: input.pins,
     });
 
     if (input.slide.type === 'multiple_choice' || input.slide.type === 'select_answer') {
@@ -1462,6 +1513,10 @@ export class UpstashRedisStore implements DataStore {
         idempotentReplay: Boolean(parsed.replay),
         response: parsed.response,
       };
+    }
+
+    if (input.slide.type === 'leaderboard') {
+      throw new AppError('VOTING_LOCKED', 'Leaderboard slide does not accept submissions');
     }
 
     const words = input.words ?? [];
@@ -1737,180 +1792,210 @@ export class UpstashRedisStore implements DataStore {
     slides: Slide[],
   ): Promise<Record<SlideId, SlideAggregate>> {
     if (slides.length === 0) return {};
-    const cmds: (string | number)[][] = [];
-    const meta: Array<{
-      slide: Slide;
-      kind: 'mc' | 'wc' | 'records';
-      startIdx: number;
-    }> = [];
-
-    for (const slide of slides) {
-      const startIdx = cmds.length;
-      if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
-        cmds.push(['HGETALL', this.kMc(deckId, sessionId, slide.id)]);
-        cmds.push(['HLEN', this.kMcAns(deckId, sessionId, slide.id)]);
-        meta.push({ slide, kind: 'mc', startIdx });
-      } else if (slide.type === 'wordcloud') {
-        cmds.push([
-          'ZREVRANGE',
-          this.kWc(deckId, sessionId, slide.id),
-          0,
-          LIMITS.wcTopN - 1,
-          'WITHSCORES',
-        ]);
-        cmds.push(['ZCARD', this.kWc(deckId, sessionId, slide.id)]);
-        cmds.push(['HLEN', this.kWcPart(deckId, sessionId, slide.id)]);
-        cmds.push(['HGETALL', this.kWcMeta(deckId, sessionId, slide.id)]);
-        meta.push({ slide, kind: 'wc', startIdx });
-      } else {
-        cmds.push(['ZREVRANGE', this.kSubIndex(deckId, sessionId, slide.id), 0, 1999]);
-        meta.push({ slide, kind: 'records', startIdx });
-      }
-    }
-
-    const results = await this.pipeline(cmds);
+    const nonLbSlides = slides.filter((s) => s.type !== 'leaderboard');
+    const lbSlides = slides.filter((s) => s.type === 'leaderboard');
     const out: Record<SlideId, SlideAggregate> = {};
-    const now = Date.now();
 
-    const wcTextRequests: Array<{ slideId: SlideId; keys: string[]; resultIdx: number }> = [];
-    const wcTextCmds: (string | number)[][] = [];
-    const recRequests: Array<{ slide: Slide; resultIdx: number }> = [];
-    const recCmds: (string | number)[][] = [];
+    if (nonLbSlides.length > 0) {
+      const cmds: (string | number)[][] = [];
+      const meta: Array<{
+        slide: Slide;
+        kind: 'mc' | 'wc' | 'records';
+        startIdx: number;
+      }> = [];
 
-    for (const m of meta) {
-      if (m.kind === 'mc') {
-        const rawArr = (results[m.startIdx] as string[] | null) ?? [];
-        const respondents = Number(results[m.startIdx + 1] ?? 0);
-        const counts: Record<OptionId, number> = {};
-        const slide = m.slide;
+      for (const slide of nonLbSlides) {
+        const startIdx = cmds.length;
         if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
-          for (const opt of slide.options) counts[opt.id] = 0;
+          cmds.push(['HGETALL', this.kMc(deckId, sessionId, slide.id)]);
+          cmds.push(['HLEN', this.kMcAns(deckId, sessionId, slide.id)]);
+          meta.push({ slide, kind: 'mc', startIdx });
+        } else if (slide.type === 'wordcloud') {
+          cmds.push([
+            'ZREVRANGE',
+            this.kWc(deckId, sessionId, slide.id),
+            0,
+            LIMITS.wcTopN - 1,
+            'WITHSCORES',
+          ]);
+          cmds.push(['ZCARD', this.kWc(deckId, sessionId, slide.id)]);
+          cmds.push(['HLEN', this.kWcPart(deckId, sessionId, slide.id)]);
+          cmds.push(['HGETALL', this.kWcMeta(deckId, sessionId, slide.id)]);
+          meta.push({ slide, kind: 'wc', startIdx });
+        } else {
+          cmds.push(['ZREVRANGE', this.kSubIndex(deckId, sessionId, slide.id), 0, 1999]);
+          meta.push({ slide, kind: 'records', startIdx });
         }
-        let totalSelections = 0;
-        let correctCount = 0;
-        for (let i = 0; i < rawArr.length; i += 2) {
-          const field = rawArr[i]!;
-          const val = Number(rawArr[i + 1] ?? 0);
-          if (field === '_sel') {
-            totalSelections = val;
-          } else if (field === '_cor') {
-            correctCount = val;
-          } else if (val > 0 || counts[field] !== undefined) {
-            counts[field] = val;
+      }
+
+      const results = await this.pipeline(cmds);
+      const now = Date.now();
+
+      const wcTextRequests: Array<{ slideId: SlideId; keys: string[]; resultIdx: number }> = [];
+      const wcTextCmds: (string | number)[][] = [];
+      const recRequests: Array<{ slide: Slide; resultIdx: number }> = [];
+      const recCmds: (string | number)[][] = [];
+
+      for (const m of meta) {
+        if (m.kind === 'mc') {
+          const rawArr = (results[m.startIdx] as string[] | null) ?? [];
+          const respondents = Number(results[m.startIdx + 1] ?? 0);
+          const counts: Record<OptionId, number> = {};
+          const slide = m.slide;
+          if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
+            for (const opt of slide.options) counts[opt.id] = 0;
+          }
+          let totalSelections = 0;
+          let correctCount = 0;
+          for (let i = 0; i < rawArr.length; i += 2) {
+            const field = rawArr[i]!;
+            const val = Number(rawArr[i + 1] ?? 0);
+            if (field === '_sel') {
+              totalSelections = val;
+            } else if (field === '_cor') {
+              correctCount = val;
+            } else if (val > 0 || counts[field] !== undefined) {
+              counts[field] = val;
+            }
+          }
+          if (slide.type === 'select_answer') {
+            out[slide.id] = {
+              type: 'select_answer',
+              slideId: slide.id,
+              counts,
+              totalSelections,
+              correctCount,
+              respondents,
+              updatedAt: now,
+            };
+          } else {
+            const agg: MultipleChoiceAggregate = {
+              type: 'multiple_choice',
+              slideId: slide.id,
+              counts,
+              totalSelections,
+              respondents,
+              updatedAt: now,
+            };
+            out[slide.id] = agg;
+          }
+        } else if (m.kind === 'wc') {
+          const zsetArr = (results[m.startIdx] as string[] | null) ?? [];
+          const distinctWords = Number(results[m.startIdx + 1] ?? 0);
+          const respondents = Number(results[m.startIdx + 2] ?? 0);
+          const metaArr = (results[m.startIdx + 3] as string[] | null) ?? [];
+
+          let totalEntries = 0;
+          let overflowed = false;
+          for (let i = 0; i < metaArr.length; i += 2) {
+            if (metaArr[i] === 'totalEntries') totalEntries = Number(metaArr[i + 1] ?? 0);
+            if (metaArr[i] === 'overflowed') overflowed = metaArr[i + 1] === '1';
+          }
+
+          const keys: string[] = [];
+          const scores = new Map<string, number>();
+          for (let i = 0; i < zsetArr.length; i += 2) {
+            const k = zsetArr[i]!;
+            const c = Number(zsetArr[i + 1] ?? 0);
+            keys.push(k);
+            scores.set(k, c);
+          }
+
+          const agg: WordCloudAggregate = {
+            type: 'wordcloud',
+            slideId: m.slide.id,
+            top: keys.map((k) => ({ key: k, text: k, count: scores.get(k) ?? 0 })),
+            totalEntries,
+            distinctWords,
+            respondents,
+            overflowed,
+            updatedAt: now,
+          };
+          out[m.slide.id] = agg;
+
+          if (keys.length > 0) {
+            wcTextRequests.push({
+              slideId: m.slide.id,
+              keys,
+              resultIdx: wcTextCmds.length,
+            });
+            wcTextCmds.push(['HMGET', this.kWcText(deckId, sessionId, m.slide.id), ...keys]);
+          }
+        } else {
+          const ids = (results[m.startIdx] as string[] | null) ?? [];
+          if (ids.length > 0) {
+            recRequests.push({ slide: m.slide, resultIdx: recCmds.length });
+            recCmds.push(['HMGET', this.kSub(deckId, sessionId), ...ids]);
+          } else {
+            if (m.slide.type === 'open_ended') {
+              out[m.slide.id] = buildOpenEndedAggregate(m.slide.id, []);
+            } else if (m.slide.type === 'qa') {
+              out[m.slide.id] = buildQaAggregate(m.slide.id, []);
+            } else if (m.slide.type === 'pin_on_image') {
+              out[m.slide.id] = buildPinOnImageAggregate(m.slide, []);
+            } else if (m.slide.type === 'type_answer') {
+              out[m.slide.id] = buildTypeAnswerAggregate(m.slide, []);
+            }
           }
         }
-        if (slide.type === 'select_answer') {
-          out[slide.id] = {
-            type: 'select_answer',
-            slideId: slide.id,
-            counts,
-            totalSelections,
-            correctCount,
-            respondents,
-            updatedAt: now,
-          };
-        } else {
-          const agg: MultipleChoiceAggregate = {
-            type: 'multiple_choice',
-            slideId: slide.id,
-            counts,
-            totalSelections,
-            respondents,
-            updatedAt: now,
-          };
-          out[slide.id] = agg;
-        }
-      } else if (m.kind === 'wc') {
-        const zsetArr = (results[m.startIdx] as string[] | null) ?? [];
-        const distinctWords = Number(results[m.startIdx + 1] ?? 0);
-        const respondents = Number(results[m.startIdx + 2] ?? 0);
-        const metaArr = (results[m.startIdx + 3] as string[] | null) ?? [];
+      }
 
-        let totalEntries = 0;
-        let overflowed = false;
-        for (let i = 0; i < metaArr.length; i += 2) {
-          if (metaArr[i] === 'totalEntries') totalEntries = Number(metaArr[i + 1] ?? 0);
-          if (metaArr[i] === 'overflowed') overflowed = metaArr[i + 1] === '1';
+      if (wcTextCmds.length > 0 || recCmds.length > 0) {
+        const combined = await this.pipeline([...wcTextCmds, ...recCmds]);
+        for (const req of wcTextRequests) {
+          const agg = out[req.slideId] as WordCloudAggregate;
+          const texts = (combined[req.resultIdx] as Array<string | null> | null) ?? [];
+          agg.top = agg.top.map((item, idx) => ({
+            ...item,
+            text: texts[idx] || item.text,
+          }));
         }
-
-        const keys: string[] = [];
-        const scores = new Map<string, number>();
-        for (let i = 0; i < zsetArr.length; i += 2) {
-          const k = zsetArr[i]!;
-          const c = Number(zsetArr[i + 1] ?? 0);
-          keys.push(k);
-          scores.set(k, c);
-        }
-
-        const agg: WordCloudAggregate = {
-          type: 'wordcloud',
-          slideId: m.slide.id,
-          top: keys.map((k) => ({ key: k, text: k, count: scores.get(k) ?? 0 })),
-          totalEntries,
-          distinctWords,
-          respondents,
-          overflowed,
-          updatedAt: now,
-        };
-        out[m.slide.id] = agg;
-
-        if (keys.length > 0) {
-          wcTextRequests.push({
-            slideId: m.slide.id,
-            keys,
-            resultIdx: wcTextCmds.length,
-          });
-          wcTextCmds.push(['HMGET', this.kWcText(deckId, sessionId, m.slide.id), ...keys]);
-        }
-      } else {
-        const ids = (results[m.startIdx] as string[] | null) ?? [];
-        if (ids.length > 0) {
-          recRequests.push({ slide: m.slide, resultIdx: recCmds.length });
-          recCmds.push(['HMGET', this.kSub(deckId, sessionId), ...ids]);
-        } else {
-          if (m.slide.type === 'open_ended') {
-            out[m.slide.id] = buildOpenEndedAggregate(m.slide.id, []);
-          } else if (m.slide.type === 'qa') {
-            out[m.slide.id] = buildQaAggregate(m.slide.id, []);
-          } else if (m.slide.type === 'pin_on_image') {
-            out[m.slide.id] = buildPinOnImageAggregate(m.slide, []);
-          } else if (m.slide.type === 'type_answer') {
-            out[m.slide.id] = buildTypeAnswerAggregate(m.slide, []);
+        for (const req of recRequests) {
+          const raws =
+            (combined[wcTextCmds.length + req.resultIdx] as Array<string | null> | null) ?? [];
+          const records: SubmissionRecord[] = [];
+          for (const r of raws) {
+            if (!r) continue;
+            try {
+              records.push(JSON.parse(r) as SubmissionRecord);
+            } catch {
+              // Ignore
+            }
+          }
+          if (req.slide.type === 'open_ended') {
+            out[req.slide.id] = buildOpenEndedAggregate(req.slide.id, records);
+          } else if (req.slide.type === 'qa') {
+            out[req.slide.id] = buildQaAggregate(req.slide.id, records);
+          } else if (req.slide.type === 'pin_on_image') {
+            out[req.slide.id] = buildPinOnImageAggregate(req.slide, records);
+          } else if (req.slide.type === 'type_answer') {
+            out[req.slide.id] = buildTypeAnswerAggregate(req.slide, records);
           }
         }
       }
     }
 
-    if (wcTextCmds.length > 0 || recCmds.length > 0) {
-      const combined = await this.pipeline([...wcTextCmds, ...recCmds]);
-      for (const req of wcTextRequests) {
-        const agg = out[req.slideId] as WordCloudAggregate;
-        const texts = (combined[req.resultIdx] as Array<string | null> | null) ?? [];
-        agg.top = agg.top.map((item, idx) => ({
-          ...item,
-          text: texts[idx] || item.text,
-        }));
-      }
-      for (const req of recRequests) {
-        const raws =
-          (combined[wcTextCmds.length + req.resultIdx] as Array<string | null> | null) ?? [];
-        const records: SubmissionRecord[] = [];
-        for (const r of raws) {
-          if (!r) continue;
-          try {
-            records.push(JSON.parse(r) as SubmissionRecord);
-          } catch {
-            // Ignore
-          }
-        }
-        if (req.slide.type === 'open_ended') {
-          out[req.slide.id] = buildOpenEndedAggregate(req.slide.id, records);
-        } else if (req.slide.type === 'qa') {
-          out[req.slide.id] = buildQaAggregate(req.slide.id, records);
-        } else if (req.slide.type === 'pin_on_image') {
-          out[req.slide.id] = buildPinOnImageAggregate(req.slide, records);
-        } else if (req.slide.type === 'type_answer') {
-          out[req.slide.id] = buildTypeAnswerAggregate(req.slide, records);
+    if (lbSlides.length > 0) {
+      const deck = await this.getDeck(deckId);
+      if (deck) {
+        const [participants, submissions, fullAggs] = await Promise.all([
+          this.listParticipants(deckId, sessionId),
+          this.getAllSubmissions(deckId, sessionId),
+          this.getAggregates(
+            deckId,
+            sessionId,
+            deck.slides.filter((s) => s.type !== 'leaderboard'),
+          ),
+        ]);
+        const summary = buildDeckResultsSummary({
+          deck,
+          sessionId,
+          participants,
+          submissions,
+          aggregates: fullAggs,
+        });
+        for (const ls of lbSlides) {
+          out[ls.id] = buildLeaderboardAggregate(ls.id, summary);
         }
       }
     }
@@ -2101,6 +2186,23 @@ export class UpstashRedisStore implements DataStore {
       ['ZCARD', key],
     ]);
     return Number(count ?? 0);
+  }
+
+  async getVersionAndOnline(
+    deckId: DeckId,
+    windowMs: number = POLL_INTERVALS.onlineWindowMs,
+  ): Promise<{ version: number; onlineParticipants: number }> {
+    const onlineKey = this.kOnline(deckId);
+    const cutoff = Date.now() - windowMs;
+    const [verRaw, , onlineRaw] = await this.pipeline([
+      ['GET', this.kVer(deckId)],
+      ['ZREMRANGEBYSCORE', onlineKey, '-inf', cutoff],
+      ['ZCARD', onlineKey],
+    ]);
+    return {
+      version: verRaw ? Number(verRaw) : 0,
+      onlineParticipants: Number(onlineRaw ?? 0),
+    };
   }
 
   async hit(

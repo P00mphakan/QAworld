@@ -9,6 +9,7 @@ import type {
   ChoiceOption,
   DeckSettings,
   ErrorCode,
+  LeaderboardSettings,
   MultipleChoiceSettings,
   MultipleChoiceSlide,
   OpenEndedSettings,
@@ -107,7 +108,8 @@ export function validateSlideType(raw: unknown): ValidationResult<SlideType> {
     raw === 'qa' ||
     raw === 'pin_on_image' ||
     raw === 'select_answer' ||
-    raw === 'type_answer'
+    raw === 'type_answer' ||
+    raw === 'leaderboard'
   ) {
     return { ok: true, value: raw };
   }
@@ -745,6 +747,43 @@ export function validateTypeAnswerSettings(
       cleaned.push(norm.text);
     }
     next.acceptedAnswers = cleaned.length > 0 ? cleaned : [''];
+  }
+
+  return { ok: true, value: next };
+}
+
+export function validateLeaderboardSettings(
+  current: LeaderboardSettings,
+  patch: unknown,
+): ValidationResult<LeaderboardSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: LeaderboardSettings = { ...current };
+
+  if (p.topCount !== undefined) {
+    if (
+      typeof p.topCount !== 'number' ||
+      !Number.isInteger(p.topCount) ||
+      p.topCount < 1 ||
+      p.topCount > 50
+    ) {
+      return fail('VALIDATION_FAILED', 'topCount must be 1..50', 'settings.topCount');
+    }
+    next.topCount = p.topCount;
+  }
+  if (p.showAllParticipants !== undefined) {
+    if (typeof p.showAllParticipants !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'showAllParticipants must be boolean', 'settings.showAllParticipants');
+    }
+    next.showAllParticipants = p.showAllParticipants;
+  }
+  if (p.celebrateConfetti !== undefined) {
+    if (typeof p.celebrateConfetti !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'celebrateConfetti must be boolean', 'settings.celebrateConfetti');
+    }
+    next.celebrateConfetti = p.celebrateConfetti;
   }
 
   return { ok: true, value: next };

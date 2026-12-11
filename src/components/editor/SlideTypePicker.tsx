@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Info } from 'lucide-react';
+import { Info, Trophy } from 'lucide-react';
 import type { SlideType } from '../../../shared/types.js';
 import { getLastSlideType, setLastSlideType } from '../../lib/storage.js';
 import { NativeDialog } from '../ui/NativeDialog.js';
@@ -69,6 +69,13 @@ const SLIDE_TYPE_ITEMS: SlideTypeItem[] = [
     enSub: 'Timed free-text quiz with accepted answers & points.',
     section: 'quiz',
   },
+  {
+    type: 'leaderboard',
+    label: 'Leaderboard',
+    thSub: 'เวทีรับรางวัล Top 5 + ริบบิ้นฉลอง + รายชื่อคะแนนทั้งหมด',
+    enSub: 'Live Top-5 awards podium with confetti and full participant ranking.',
+    section: 'quiz',
+  },
 ];
 
 function SlideTypeIcon({ type }: { type: SlideType }) {
@@ -130,6 +137,8 @@ function SlideTypeIcon({ type }: { type: SlideType }) {
           <path d="M6 8h8M10 8v5" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
         </svg>
       );
+    case 'leaderboard':
+      return <Trophy className="w-5 h-5 shrink-0 text-[#D97706]" aria-hidden="true" />;
   }
 }
 

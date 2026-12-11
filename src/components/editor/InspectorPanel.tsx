@@ -17,6 +17,7 @@ import {
   Upload,
   Target,
   Flame,
+  Trophy,
 } from 'lucide-react';
 import { LIMITS } from '../../../shared/constants.js';
 import { graphemeLength } from '../../../shared/normalize.js';
@@ -46,6 +47,7 @@ interface InspectorPanelProps {
   onToggleSingleColorMc: (next: boolean) => void;
   showPinHeatmap?: boolean;
   onTogglePinHeatmap?: (next: boolean) => void;
+  onAddLeaderboardSlide?: () => void;
   onUpdateSlide: (patch: {
     question?: string;
     description?: string;
@@ -78,6 +80,8 @@ function getAggregateCount(agg?: SlideAggregate): number {
       return agg.totalPins;
     case 'type_answer':
       return agg.totalEntries;
+    case 'leaderboard':
+      return agg.totalParticipants;
   }
 }
 
@@ -90,6 +94,7 @@ export function InspectorPanel({
   onToggleSingleColorMc,
   showPinHeatmap = false,
   onTogglePinHeatmap,
+  onAddLeaderboardSlide,
   onUpdateSlide,
   onChangeSlideType,
   onUpdateDeckSettings,
@@ -292,6 +297,7 @@ export function InspectorPanel({
                 <option value="pin_on_image">📍 Pin on Image (ปักหมุดบนภาพ)</option>
                 <option value="select_answer">✅ Select Answer (ควิซเลือกตอบ)</option>
                 <option value="type_answer">⌨ Type Answer (ควิซพิมพ์คำตอบ)</option>
+                <option value="leaderboard">🏆 Leaderboard (เวทีรับรางวัล)</option>
               </select>
             </div>
 
@@ -1046,7 +1052,7 @@ export function InspectorPanel({
                   />
                 </label>
               </div>
-            ) : (
+            ) : slide.type === 'type_answer' ? (
               /* type_answer */
               <div className="space-y-4">
                 <div>
@@ -1150,7 +1156,56 @@ export function InspectorPanel({
                   />
                 </label>
               </div>
+            ) : (
+              /* leaderboard */
+              <div className="space-y-4">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">
+                    แสดงรายชื่อผู้เข้าร่วมทั้งหมดด้านล่างเวที
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.showAllParticipants}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { showAllParticipants: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">
+                    เอฟเฟกต์ริบบิ้นแตกกระจาย (Confetti)
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.celebrateConfetti}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { celebrateConfetti: e.target.checked } })
+                    }
+                  />
+                </label>
+              </div>
             )}
+
+            {/* Quick 1-click "+ เพิ่มสไลด์ Leaderboard ต่อจากข้อนี้" on scored slides */}
+            {onAddLeaderboardSlide &&
+              (slide.type === 'select_answer' ||
+                slide.type === 'type_answer' ||
+                (slide.type === 'multiple_choice' && slide.options.some((o) => o.isCorrect)) ||
+                (slide.type === 'pin_on_image' && Boolean(slide.settings.targetZone))) && (
+                <button
+                  type="button"
+                  onClick={onAddLeaderboardSlide}
+                  className="w-full h-10 px-4 rounded-full bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors border border-[#F59E0B]/40"
+                >
+                  <Trophy className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
+                  <span>+ เพิ่มสไลด์ Leaderboard ต่อจากข้อนี้</span>
+                </button>
+              )}
 
             <hr className="border-0 border-t border-[var(--ml-divider)]" />
 

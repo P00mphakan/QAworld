@@ -248,10 +248,46 @@ export default function PresentPage() {
   const selectSlide = useCallback(
     async (slideId: SlideId) => {
       if (!deck) return;
+      const prevDeck = deck;
+      const now = Date.now();
+      // Optimistic 0ms UI switch + auto-start countdown for quiz slides
+      setDeck((curr) => {
+        if (!curr) return curr;
+        return {
+          ...curr,
+          live: {
+            ...curr.live,
+            activeSlideId: slideId,
+            slideActivatedAt: now,
+          },
+          slides: curr.slides.map((s) => {
+            if (s.id !== slideId) return s;
+            if (
+              (s.type === 'select_answer' || s.type === 'type_answer') &&
+              !s.state.answerRevealed &&
+              !s.state.quizEndsAt
+            ) {
+              return {
+                ...s,
+                state: {
+                  ...s.state,
+                  quizStartedAt: now,
+                  quizEndsAt: now + s.settings.timerSeconds * 1000,
+                  answerRevealed: false,
+                  votingLocked: false,
+                },
+              };
+            }
+            return s;
+          }),
+        };
+      });
+
       try {
         const res = await api.liveState(deck.id, { activeSlideId: slideId });
         setDeck(res.deck);
       } catch {
+        setDeck(prevDeck);
         showToast('เปลี่ยนสไลด์ไม่สำเร็จ', 'danger');
       }
     },
@@ -260,30 +296,58 @@ export default function PresentPage() {
 
   const toggleLock = useCallback(async () => {
     if (!deck || !activeSlide) return;
+    const prevDeck = deck;
     const next = !activeSlide.state.votingLocked;
+    // Optimistic 0ms lock toggle
+    setDeck((curr) => {
+      if (!curr) return curr;
+      return {
+        ...curr,
+        slides: curr.slides.map((s) =>
+          s.id === activeSlide.id
+            ? { ...s, state: { ...s.state, votingLocked: next } }
+            : s,
+        ),
+      };
+    });
+    showToast(next ? '🔒 ปิดรับคำตอบแล้ว' : '🔓 เปิดรับคำตอบแล้ว');
     try {
       const res = await api.liveState(deck.id, {
         slideId: activeSlide.id,
         votingLocked: next,
       });
       setDeck(res.deck);
-      showToast(next ? '🔒 ปิดรับคำตอบแล้ว' : '🔓 เปิดรับคำตอบแล้ว');
     } catch {
+      setDeck(prevDeck);
       showToast('เปลี่ยนสถานะไม่สำเร็จ', 'danger');
     }
   }, [deck, activeSlide, showToast]);
 
   const toggleHide = useCallback(async () => {
     if (!deck || !activeSlide) return;
+    const prevDeck = deck;
     const next = !activeSlide.state.resultsHidden;
+    // Optimistic 0ms hide toggle
+    setDeck((curr) => {
+      if (!curr) return curr;
+      return {
+        ...curr,
+        slides: curr.slides.map((s) =>
+          s.id === activeSlide.id
+            ? { ...s, state: { ...s.state, resultsHidden: next } }
+            : s,
+        ),
+      };
+    });
+    showToast(next ? '👁 ซ่อนผลลัพธ์แล้ว' : '👁 แสดงผลลัพธ์แล้ว');
     try {
       const res = await api.liveState(deck.id, {
         slideId: activeSlide.id,
         resultsHidden: next,
       });
       setDeck(res.deck);
-      showToast(next ? '👁 ซ่อนผลลัพธ์แล้ว' : '👁 แสดงผลลัพธ์แล้ว');
     } catch {
+      setDeck(prevDeck);
       showToast('เปลี่ยนสถานะไม่สำเร็จ', 'danger');
     }
   }, [deck, activeSlide, showToast]);
@@ -291,15 +355,61 @@ export default function PresentPage() {
   const handleQuizAction = useCallback(
     async (action: 'start' | 'reveal' | 'reset_timer') => {
       if (!deck || !activeSlide) return;
+      const prevDeck = deck;
+      const now = Date.now();
+      // Optimistic 0ms quiz action
+      setDeck((curr) => {
+        if (!curr) return curr;
+        return {
+          ...curr,
+          slides: curr.slides.map((s) => {
+            if (s.id !== activeSlide.id) return s;
+            if (action === 'start' && (s.type === 'select_answer' || s.type === 'type_answer')) {
+              return {
+                ...s,
+                state: {
+                  ...s.state,
+                  quizStartedAt: now,
+                  quizEndsAt: now + s.settings.timerSeconds * 1000,
+                  answerRevealed: false,
+                  votingLocked: false,
+                },
+              };
+            }
+            if (action === 'reveal') {
+              return {
+                ...s,
+                state: {
+                  ...s.state,
+                  answerRevealed: true,
+                  votingLocked: s.type === 'select_answer' || s.type === 'type_answer' ? true : s.state.votingLocked,
+                },
+              };
+            }
+            return {
+              ...s,
+              state: {
+                ...s.state,
+                quizStartedAt: null,
+                quizEndsAt: null,
+                answerRevealed: false,
+                votingLocked: false,
+              },
+            };
+          }),
+        };
+      });
+      if (action === 'start') showToast('⏱ เริ่มจับเวลาแล้ว!');
+      else if (action === 'reveal') showToast('✓ เฉลยคำตอบแล้ว', 'success');
+
       try {
         const res = await api.liveState(deck.id, {
           slideId: activeSlide.id,
           quizAction: action,
         });
         setDeck(res.deck);
-        if (action === 'start') showToast('⏱ เริ่มจับเวลาแล้ว!');
-        else if (action === 'reveal') showToast('✓ เฉลยคำตอบแล้ว', 'success');
       } catch {
+        setDeck(prevDeck);
         showToast('ดำเนินการไม่สำเร็จ', 'danger');
       }
     },

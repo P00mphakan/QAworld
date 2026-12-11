@@ -22,7 +22,8 @@ export type SlideType =
   | 'qa'
   | 'pin_on_image'
   | 'select_answer'
-  | 'type_answer';
+  | 'type_answer'
+  | 'leaderboard';
 export type ThemeId = 'light' | 'warm' | 'dark';
 export type UiLanguage = 'th' | 'en';
 export type StorageMode = 'redis' | 'memory';
@@ -231,6 +232,17 @@ export interface TypeAnswerSlide extends BaseSlide {
   settings: TypeAnswerSettings;
 }
 
+export interface LeaderboardSettings {
+  topCount: number;
+  showAllParticipants: boolean;
+  celebrateConfetti: boolean;
+}
+
+export interface LeaderboardSlide extends BaseSlide {
+  type: 'leaderboard';
+  settings: LeaderboardSettings;
+}
+
 export type Slide =
   | WordCloudSlide
   | MultipleChoiceSlide
@@ -238,7 +250,8 @@ export type Slide =
   | QaSlide
   | PinOnImageSlide
   | SelectAnswerSlide
-  | TypeAnswerSlide;
+  | TypeAnswerSlide
+  | LeaderboardSlide;
 
 // ───────────────────────────── Participants & submissions ─────────────────────────────
 export interface Participant {
@@ -397,6 +410,14 @@ export interface TypeAnswerAggregate {
   updatedAt: number;
 }
 
+export interface LeaderboardAggregate {
+  type: 'leaderboard';
+  slideId: SlideId;
+  totalParticipants: number;
+  entries: ParticipantRankingEntry[];
+  updatedAt: number;
+}
+
 export type SlideAggregate =
   | MultipleChoiceAggregate
   | WordCloudAggregate
@@ -404,7 +425,8 @@ export type SlideAggregate =
   | QaAggregate
   | PinOnImageAggregate
   | SelectAnswerAggregate
-  | TypeAnswerAggregate;
+  | TypeAnswerAggregate
+  | LeaderboardAggregate;
 
 // ───────────────────────────── Feed & public room state ─────────────────────────────
 export interface FeedItem {
@@ -489,6 +511,14 @@ export type PublicSlide =
       /** Revealed only when answerRevealed === true. */
       acceptedAnswers?: string[];
       settings: Omit<TypeAnswerSettings, 'acceptedAnswers'>;
+    }
+  | {
+      id: SlideId;
+      type: 'leaderboard';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      settings: LeaderboardSettings;
     };
 
 /** Identical for every caller → edge-cacheable (§19.5). Never contains per-user data. */
@@ -503,6 +533,8 @@ export interface PublicRoomState {
   slideCount: number;
   slide: PublicSlide | null;
   showResultsOnPhones: boolean;
+  /** True when the deck has any scored quiz, target-zone pin, or leaderboard slide. */
+  hasLeaderboard: boolean;
   /** Present only when showResultsOnPhones && active slide results are not hidden. */
   results?: SlideAggregate;
   /** Live Q&A items for participant upvoting when active slide is 'qa'. */
@@ -667,7 +699,8 @@ export interface PatchSlideRequest {
     | Partial<QaSettings>
     | Partial<PinOnImageSettings>
     | Partial<SelectAnswerSettings>
-    | Partial<TypeAnswerSettings>;
+    | Partial<TypeAnswerSettings>
+    | Partial<LeaderboardSettings>;
 }
 
 export interface ReorderSlidesRequest {

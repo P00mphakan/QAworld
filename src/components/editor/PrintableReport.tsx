@@ -23,6 +23,7 @@ const TYPE_NAMES: Record<SlideType, string> = {
   pin_on_image: 'Pin on Image',
   select_answer: 'Select Answer',
   type_answer: 'Type Answer',
+  leaderboard: 'Leaderboard',
 };
 
 interface PrintableReportProps {
@@ -88,7 +89,9 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
       {/* By Question */}
       <section className="space-y-4">
         <h2 className="text-base font-bold m-0">สรุปผลรายคำถาม (By Question)</h2>
-        {summary.questions.map((q) => {
+        {summary.questions
+          .filter((q) => q.type !== 'leaderboard')
+          .map((q) => {
           const slide = deck.slides.find((s) => s.id === q.slideId);
           const mcAgg =
             q.aggregate.type === 'multiple_choice' || q.aggregate.type === 'select_answer'

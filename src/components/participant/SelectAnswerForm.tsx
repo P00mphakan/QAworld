@@ -32,11 +32,17 @@ export function SelectAnswerForm({
   useEffect(() => {
     if (!slide.quizEndsAt || slide.answerRevealed) return;
     setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 200);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => setNow(Date.now()), 100);
+    const msLeft = slide.quizEndsAt - Date.now();
+    const exactId =
+      msLeft > 0 ? window.setTimeout(() => setNow(Date.now()), msLeft + 5) : null;
+    return () => {
+      window.clearInterval(id);
+      if (exactId !== null) window.clearTimeout(exactId);
+    };
   }, [slide.quizEndsAt, slide.answerRevealed]);
 
-  const timeExpired = Boolean(slide.quizEndsAt && now > slide.quizEndsAt);
+  const timeExpired = Boolean(slide.quizEndsAt && now >= slide.quizEndsAt);
   const notStarted = !slide.quizEndsAt && !slide.answerRevealed;
 
   const toggleOption = (optId: OptionId) => {
@@ -139,7 +145,7 @@ export function SelectAnswerForm({
             role="status"
             className="px-3.5 py-2.5 rounded-xl bg-[var(--ml-warning-soft)] text-[var(--ml-warning)] text-sm font-semibold"
           >
-            หมดเวลาตอบคำถามแล้ว ⏱
+            ⏱ หมดเวลาแล้ว — ปิดรับคำตอบสำหรับสไลด์นี้
           </div>
         )}
 

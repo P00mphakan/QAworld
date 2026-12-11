@@ -46,6 +46,7 @@ const SLIDE_TYPE_LABEL: Record<SlideType, string> = {
   pin_on_image: 'Pin on Image',
   select_answer: 'Select Answer',
   type_answer: 'Type Answer',
+  leaderboard: 'Leaderboard',
 };
 
 function formatSpeed(ms: number | null | undefined): string {
@@ -290,7 +291,9 @@ export function ResultsView({
           </div>
         ) : subTab === 'questions' ? (
           <div className="space-y-4">
-            {data.questions.map((q) => {
+            {data.questions
+              .filter((q) => q.type !== 'leaderboard')
+              .map((q) => {
               const slide = deck.slides.find((s) => s.id === q.slideId);
               const mcAgg =
                 q.aggregate.type === 'multiple_choice' || q.aggregate.type === 'select_answer'
@@ -510,7 +513,9 @@ export function ResultsView({
                       </th>
                       <th className="py-3 px-3 min-w-[140px]">Engagement</th>
                       <th className="py-3 px-3 text-right min-w-[100px]">คะแนน / ความเร็ว</th>
-                      {data.questions.map((q) => (
+                      {data.questions
+                        .filter((q) => q.type !== 'leaderboard')
+                        .map((q) => (
                         <th key={q.slideId} className="py-3 px-3 min-w-[170px] max-w-[240px]">
                           <div className="truncate" title={q.question}>
                             Q{q.index + 1}: {q.question}
@@ -539,7 +544,9 @@ export function ResultsView({
                               {Math.round(p.engagementPct)}%
                             </span>
                             <div className="flex items-center gap-0.5" aria-hidden="true">
-                              {data.questions.map((q) => {
+                              {data.questions
+                                .filter((q) => q.type !== 'leaderboard')
+                                .map((q) => {
                                 const answered = Boolean(p.answersBySlide[q.slideId]);
                                 return (
                                   <span
@@ -565,7 +572,9 @@ export function ResultsView({
                           </div>
                         </td>
 
-                        {data.questions.map((q) => {
+                        {data.questions
+                          .filter((q) => q.type !== 'leaderboard')
+                          .map((q) => {
                           const cell = p.answersBySlide[q.slideId];
                           if (!cell) {
                             return (

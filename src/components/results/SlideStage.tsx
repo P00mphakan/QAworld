@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { EyeOff, Lock, Check } from 'lucide-react';
 import type {
   DeckId,
+  LeaderboardAggregate,
   MultipleChoiceAggregate,
   OpenEndedAggregate,
   PinOnImageAggregate,
@@ -22,6 +23,7 @@ import { QaView } from './QaView.js';
 import { PinOnImageView } from './PinOnImageView.js';
 import { SelectAnswerView } from './SelectAnswerView.js';
 import { TypeAnswerView } from './TypeAnswerView.js';
+import { LeaderboardView } from './LeaderboardView.js';
 import { QuizCountdownBadge } from './QuizCountdownBadge.js';
 
 interface SlideStageProps {
@@ -69,6 +71,8 @@ function getStageResponseCount(slide: Slide, aggregate?: SlideAggregate): number
       return (aggregate as SelectAnswerAggregate).respondents;
     case 'type_answer':
       return (aggregate as TypeAnswerAggregate).totalEntries;
+    case 'leaderboard':
+      return (aggregate as LeaderboardAggregate).totalParticipants;
   }
   return slide.type ? 0 : 0;
 }
@@ -314,7 +318,7 @@ export function SlideStage({
                 answerRevealed={Boolean(slide.state.answerRevealed)}
                 showSample={showSample}
               />
-            ) : (
+            ) : slide.type === 'type_answer' ? (
               <TypeAnswerView
                 deckId={deckId}
                 slideId={slide.id}
@@ -325,6 +329,14 @@ export function SlideStage({
                 interactive={interactive}
                 joinHintText={joinHintText}
                 onApproved={(agg) => onAggregateUpdated?.(agg)}
+              />
+            ) : (
+              <LeaderboardView
+                aggregate={aggregate?.type === 'leaderboard' ? aggregate : undefined}
+                settings={slide.settings}
+                mode="stage"
+                isPresent={isPresent}
+                showSample={showSample}
               />
             )}
           </div>

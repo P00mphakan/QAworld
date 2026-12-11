@@ -65,9 +65,17 @@ export function computeSubmissionScore(params: {
   explicitResponseMs?: number;
   choiceIds?: OptionId[];
   text?: string;
+  pins?: PinPoint[];
 }): SubmissionScore {
-  const { slide, submittedAt, slideActivatedAt, explicitResponseMs, choiceIds, text } =
-    params;
+  const {
+    slide,
+    submittedAt,
+    slideActivatedAt,
+    explicitResponseMs,
+    choiceIds,
+    text,
+    pins,
+  } = params;
 
   const anchorTs =
     (slide.type === 'select_answer' || slide.type === 'type_answer') &&
@@ -134,6 +142,24 @@ export function computeSubmissionScore(params: {
       isCorrect,
       fasterGetsMorePoints: slide.settings.fasterGetsMorePoints,
       timerSeconds: slide.settings.timerSeconds,
+      responseMs,
+    });
+    return {
+      ...(responseMs !== undefined ? { responseMs } : {}),
+      isCorrect,
+      points,
+    };
+  }
+
+  if (slide.type === 'pin_on_image' && slide.settings.targetZone && pins) {
+    const inZoneCount = pins.filter(
+      (pt) => isPinInTargetZone(pt, slide.settings.targetZone) === true,
+    ).length;
+    const isCorrect = inZoneCount > 0;
+    const points = computeQuizPoints({
+      isCorrect,
+      fasterGetsMorePoints: true,
+      timerSeconds: 30,
       responseMs,
     });
     return {

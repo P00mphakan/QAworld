@@ -8,6 +8,7 @@ import {
   ArrowDown,
   Trash2,
   LayoutGrid,
+  Trophy,
 } from 'lucide-react';
 import type {
   Slide,
@@ -57,6 +58,8 @@ function getSlideResponseCount(_slide: Slide, agg?: SlideAggregate): number {
       return agg.totalPins;
     case 'type_answer':
       return agg.totalEntries;
+    case 'leaderboard':
+      return agg.totalParticipants;
   }
 }
 
@@ -352,6 +355,8 @@ export function SlideStrip({
                         <rect x="1" y="1" width="12" height="12" rx="3" fill="#177A4C" />
                         <path d="M4 7l2 2 4-4" fill="none" stroke="#FFF" strokeWidth="1.8" />
                       </svg>
+                    ) : slide.type === 'leaderboard' ? (
+                      <Trophy className="w-2.5 h-2.5 text-[#D97706]" aria-hidden="true" />
                     ) : (
                       <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
                         <rect x="1" y="2" width="12" height="10" rx="2" fill="#D97706" />

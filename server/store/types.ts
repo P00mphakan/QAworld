@@ -155,6 +155,10 @@ export interface DataStore {
 
   // Reads
   getVersion(deckId: DeckId): Promise<number>;
+  getVersionAndOnline(
+    deckId: DeckId,
+    windowMs?: number,
+  ): Promise<{ version: number; onlineParticipants: number }>;
   getAggregates(
     deckId: DeckId,
     sessionId: SessionId,

@@ -100,7 +100,18 @@ export function ControlBar({
   const isPinWithZone =
     activeSlide?.type === 'pin_on_image' && Boolean(activeSlide.settings.targetZone);
   const isPinSlide = activeSlide?.type === 'pin_on_image';
-  const hasQuizControls = isQuiz || isPinWithZone;
+  const hasScoredSlides = slides.some(
+    (s) =>
+      s.type === 'select_answer' ||
+      s.type === 'type_answer' ||
+      (s.type === 'multiple_choice' && s.options.some((o) => o.isCorrect)) ||
+      (s.type === 'pin_on_image' && Boolean(s.settings.targetZone)),
+  );
+  const isLastSlideWithScores =
+    activeSlideIndex === slides.length - 1 &&
+    hasScoredSlides &&
+    activeSlide?.type !== 'leaderboard';
+  const hasQuizControls = isQuiz || isPinWithZone || isLastSlideWithScores;
 
   return (
     <div
@@ -327,14 +338,18 @@ export function ControlBar({
           </button>
         )}
 
-        {isQuiz && (
+        {(isQuiz || isLastSlideWithScores) && (
           <button
             type="button"
             onClick={onOpenLeaderboard}
-            className={`h-9 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${hoverBtn}`}
+            className={`h-9 px-3 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              isLastSlideWithScores
+                ? 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#F59E0B]/40'
+                : hoverBtn
+            }`}
           >
             <Trophy className="w-3.5 h-3.5 text-[#D97706]" aria-hidden="true" />
-            <span>ดู Leaderboard</span>
+            <span>{isLastSlideWithScores ? '🏆 ดู Leaderboard (Top 5)' : 'ดู Leaderboard'}</span>
           </button>
         )}
 

@@ -174,10 +174,12 @@ export default function JoinPage() {
     void fetchRoomStateOnce(activeCode);
   }, [activeCode, rawParamCode, fetchRoomStateOnce]);
 
-  // Auto-join if device already has a saved name (or stored room identity) once room is confirmed
+  // Auto-join if device already has a saved name (skip only for non-leaderboard decks;
+  // for leaderboard decks, show NameForm pre-filled so the participant sees the scoring notice)
   useEffect(() => {
     if (!activeCode || !room) return;
     if (identity) return;
+    if (room.hasLeaderboard) return;
     const savedName = getSavedName().trim();
     if (!savedName) return;
     if (autoJoinedRef.current === activeCode) return;
@@ -603,11 +605,26 @@ export default function JoinPage() {
                 initialName={getSavedName()}
                 submitting={joining}
                 externalError={joinError}
+                requireLeaderboardNotice={Boolean(room?.hasLeaderboard)}
                 onSubmitName={(name) => void handleJoinWithName(name)}
               />
             </div>
           ) : !room || !room.isLive || !room.slide ? (
             <WaitingView />
+          ) : room.slide.type === 'leaderboard' ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 space-y-5">
+              <div className="w-20 h-20 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center text-4xl shadow-[var(--shadow-1)]">
+                🏆
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="m-0 text-2xl font-bold text-[var(--ml-ink)]">
+                  กำลังประกาศผลอันดับ Leaderboard บนหน้าจอหลัก!
+                </h1>
+                <p className="m-0 text-sm text-[var(--ml-ink-2)]">
+                  ลุ้นอันดับของคุณ ({identity.name}) บนหน้าจอใหญ่ได้เลย 🎉
+                </p>
+              </div>
+            </div>
           ) : room.slide.votingLocked ? (
             <LockedView
               question={room.slide.question}

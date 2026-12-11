@@ -23,6 +23,9 @@ function isQuizSlide(slide: Slide): boolean {
   if (slide.type === 'type_answer') {
     return true;
   }
+  if (slide.type === 'pin_on_image') {
+    return slide.settings.targetZone != null;
+  }
   return false;
 }
 
@@ -34,8 +37,9 @@ export function buildDeckResultsSummary(params: {
   aggregates: Record<SlideId, SlideAggregate>;
 }): DeckResultsSummaryResponse {
   const { deck, sessionId, participants, submissions, aggregates } = params;
-  const totalSlides = deck.slides.length;
-  const slidesById = new Map(deck.slides.map((s) => [s.id, s]));
+  const answerableSlides = deck.slides.filter((s) => s.type !== 'leaderboard');
+  const totalSlides = answerableSlides.length;
+  const slidesById = new Map(answerableSlides.map((s) => [s.id, s]));
 
   const participantMap = new Map<ParticipantId, { id: ParticipantId; name: string }>();
   for (const p of participants) {
@@ -53,7 +57,7 @@ export function buildDeckResultsSummary(params: {
   }
 
   const totalParticipants = participantMap.size;
-  const quizSlides = deck.slides.filter(isQuizSlide);
+  const quizSlides = answerableSlides.filter(isQuizSlide);
   const quizSlideIds = new Set(quizSlides.map((s) => s.id));
   const quizCount = quizSlides.length;
 
@@ -77,7 +81,7 @@ export function buildDeckResultsSummary(params: {
   }
 
   const optionLabelMaps = new Map<SlideId, Map<string, string>>();
-  for (const s of deck.slides) {
+  for (const s of answerableSlides) {
     if (s.type === 'multiple_choice' || s.type === 'select_answer') {
       optionLabelMaps.set(s.id, new Map(s.options.map((o) => [o.id, o.label])));
     }
@@ -198,9 +202,9 @@ export function buildDeckResultsSummary(params: {
         )
       : 0;
 
-  const questions: QuestionResultSummary[] = deck.slides.map((slide, index) => {
+  const questions: QuestionResultSummary[] = answerableSlides.map((slide, index) => {
     const agg = aggregates[slide.id]!;
-    const respondentCount = agg?.respondents ?? 0;
+    const respondentCount = agg && 'respondents' in agg ? agg.respondents : 0;
     const hasCorrectAnswer = isQuizSlide(slide);
     const correctOnSlide = correctCountBySlide.get(slide.id) ?? 0;
     const correctRatePct = hasCorrectAnswer

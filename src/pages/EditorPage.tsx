@@ -615,6 +615,8 @@ export default function EditorPage() {
         return agg.totalQuestions;
       case 'pin_on_image':
         return agg.totalPins;
+      case 'leaderboard':
+        return agg.totalParticipants;
     }
   };
 
@@ -1087,6 +1089,7 @@ export default function EditorPage() {
                   onToggleSingleColorMc={setSingleColorMc}
                   showPinHeatmap={showPinHeatmap}
                   onTogglePinHeatmap={setShowPinHeatmap}
+                  onAddLeaderboardSlide={() => void handleCreateSlide('leaderboard')}
                   onUpdateSlide={(patch) => scheduleSlidePatch(selectedSlide.id, patch)}
                   onChangeSlideType={(t) => void handleChangeSlideType(t)}
                   onUpdateDeckSettings={(patch) => scheduleDeckPatch({ settings: patch })}

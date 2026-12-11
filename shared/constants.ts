@@ -5,6 +5,7 @@
 
 import type {
   DeckSettings,
+  LeaderboardSettings,
   MultipleChoiceSettings,
   OpenEndedSettings,
   PinOnImageSettings,
@@ -100,10 +101,10 @@ export const LIMITS = {
 
 export const POLL_INTERVALS = {
   audienceLocalMs: 1_000,
-  audienceEdgeMs: 2_000,
-  audienceJitterMs: 500,
+  audienceEdgeMs: 1_200,
+  audienceJitterMs: 250,
   presenterLocalMs: 300,
-  presenterEdgeMs: 1_000,
+  presenterEdgeMs: 650,
   pingMs: 60_000,
   pingJitterMs: 15_000,
   onlineWindowMs: 150_000,
@@ -172,6 +173,12 @@ export const DEFAULT_TYPE_ANSWER_SETTINGS: Readonly<TypeAnswerSettings> = {
   timerSeconds: LIMITS.quizDefaultTimerSeconds,
   fasterGetsMorePoints: true,
   maxLength: LIMITS.typeAnswerDefaultMaxLen,
+};
+
+export const DEFAULT_LEADERBOARD_SETTINGS: Readonly<LeaderboardSettings> = {
+  topCount: 5,
+  showAllParticipants: true,
+  celebrateConfetti: true,
 };
 
 export const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';

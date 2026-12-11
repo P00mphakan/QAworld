@@ -10,6 +10,13 @@ interface QuizCountdownBadgeProps {
   compact?: boolean;
 }
 
+function formatMmSs(totalSeconds: number): string {
+  const s = Math.max(0, totalSeconds);
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export function QuizCountdownBadge({
   timerSeconds,
   quizStartedAt,
@@ -26,16 +33,29 @@ export function QuizCountdownBadge({
     const id = window.setInterval(() => {
       const t = Date.now();
       setNow(t);
-      if (t >= quizEndsAt + 200) {
+      if (t >= quizEndsAt + 100) {
         window.clearInterval(id);
       }
-    }, 100);
-    return () => window.clearInterval(id);
+    }, 80);
+
+    // Exact-millisecond timeout trigger at quizEndsAt
+    const msLeft = quizEndsAt - Date.now();
+    const exactId =
+      msLeft > 0
+        ? window.setTimeout(() => {
+            setNow(Date.now());
+          }, msLeft + 5)
+        : null;
+
+    return () => {
+      window.clearInterval(id);
+      if (exactId !== null) window.clearTimeout(exactId);
+    };
   }, [quizEndsAt, answerRevealed]);
 
-  const fontSize = compact ? '12px' : 'calc(22 * var(--u))';
-  const pad = compact ? '4px 10px' : 'calc(6 * var(--u)) calc(18 * var(--u))';
-  const iconSize = compact ? '14px' : 'calc(20 * var(--u))';
+  const fontSize = compact ? '13px' : 'calc(22 * var(--u))';
+  const pad = compact ? '5px 12px' : 'calc(6 * var(--u)) calc(18 * var(--u))';
+  const iconSize = compact ? '15px' : 'calc(20 * var(--u))';
 
   if (answerRevealed) {
     return (
@@ -61,50 +81,51 @@ export function QuizCountdownBadge({
     const totalMs = Math.max(1000, quizEndsAt - (quizStartedAt ?? quizEndsAt - timerSeconds * 1000));
     const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
     const ended = remainingMs <= 0 || votingLocked;
+    const urgent = !ended && remainingSec <= 5;
 
     return (
       <span
-        className="inline-flex items-center rounded-full font-bold tabular-nums"
+        className={`inline-flex items-center rounded-full font-bold tabular-nums ${
+          urgent ? 'animate-ml-pulse-soft' : ''
+        }`}
         style={{
           backgroundColor: ended
             ? 'var(--ml-warning-soft)'
-            : remainingSec <= 5
+            : urgent
               ? 'var(--ml-danger-soft)'
               : 'var(--ml-primary-soft)',
           color: ended
             ? 'var(--ml-warning)'
-            : remainingSec <= 5
+            : urgent
               ? 'var(--ml-danger)'
               : 'var(--ml-primary)',
           fontSize,
           padding: pad,
-          gap: compact ? '6px' : 'calc(8 * var(--u))',
+          gap: compact ? '6px' : 'calc(10 * var(--u))',
         }}
       >
         <Timer style={{ width: iconSize, height: iconSize }} aria-hidden="true" />
         {ended ? (
-          <span>หมดเวลา · Time&apos;s up</span>
+          <span>⏱ หมดเวลา — ปิดรับคำตอบแล้ว</span>
         ) : (
           <>
-            <span>{remainingSec}s</span>
-            {!compact && (
+            <span>{formatMmSs(remainingSec)}</span>
+            <span
+              className="rounded-full overflow-hidden"
+              style={{
+                width: compact ? '56px' : 'calc(84 * var(--u))',
+                height: compact ? '6px' : 'calc(8 * var(--u))',
+                backgroundColor: 'rgba(16,24,52,0.12)',
+              }}
+            >
               <span
-                className="rounded-full overflow-hidden"
+                className="block h-full rounded-full transition-all duration-100"
                 style={{
-                  width: 'calc(72 * var(--u))',
-                  height: 'calc(8 * var(--u))',
-                  backgroundColor: 'rgba(16,24,52,0.12)',
+                  width: `${pct}%`,
+                  backgroundColor: 'currentColor',
                 }}
-              >
-                <span
-                  className="block h-full rounded-full transition-all duration-100"
-                  style={{
-                    width: `${pct}%`,
-                    backgroundColor: 'currentColor',
-                  }}
-                />
-              </span>
-            )}
+              />
+            </span>
           </>
         )}
       </span>
@@ -123,7 +144,7 @@ export function QuizCountdownBadge({
       }}
     >
       <Clock style={{ width: iconSize, height: iconSize }} aria-hidden="true" />
-      <span>จับเวลา {timerSeconds} วินาที</span>
+      <span>จับเวลา {formatMmSs(timerSeconds)}</span>
     </span>
   );
 }

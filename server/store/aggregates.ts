@@ -1,6 +1,8 @@
 import { LIMITS } from '../../shared/constants.js';
 import { wordKey } from '../../shared/normalize.js';
 import type {
+  DeckResultsSummaryResponse,
+  LeaderboardAggregate,
   OpenEndedAggregate,
   OpenEndedItem,
   PinAggregateItem,
@@ -181,6 +183,19 @@ export function buildTypeAnswerAggregate(
     totalEntries: matched.length,
     correctCount,
     respondents: respondents.size,
+    updatedAt: Date.now(),
+  };
+}
+
+export function buildLeaderboardAggregate(
+  slideId: SlideId,
+  summary: DeckResultsSummaryResponse,
+): LeaderboardAggregate {
+  return {
+    type: 'leaderboard',
+    slideId,
+    totalParticipants: summary.totalParticipants,
+    entries: summary.leaderboard,
     updatedAt: Date.now(),
   };
 }

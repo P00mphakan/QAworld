@@ -29,6 +29,7 @@ interface NameFormProps {
   submitting?: boolean;
   submitLabel?: string;
   externalError?: string | null;
+  requireLeaderboardNotice?: boolean;
   onSubmitName: (name: string) => void;
 }
 
@@ -37,6 +38,7 @@ export function NameForm({
   submitting = false,
   submitLabel = 'ไปต่อ →',
   externalError = null,
+  requireLeaderboardNotice = false,
   onSubmitName,
 }: NameFormProps) {
   const [name, setName] = useState(initialName);
@@ -100,6 +102,14 @@ export function NameForm({
         <p className="m-0 mt-1 text-base text-[var(--ml-ink-2)] leading-[1.6]">
           ชื่อนี้จะแสดงบนจอพร้อมคำตอบของคุณ
         </p>
+        {requireLeaderboardNotice && (
+          <div
+            role="status"
+            className="mt-3 px-3.5 py-2.5 rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E] text-xs font-semibold leading-[1.55]"
+          >
+            🏆 กิจกรรมนี้มีการเก็บคะแนน Leaderboard — กรุณาตั้งชื่อของคุณก่อนเข้าคำถาม
+          </div>
+        )}
       </div>
 
       <div className="ml-field">

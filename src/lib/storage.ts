@@ -162,6 +162,7 @@ const VALID_SLIDE_TYPES: SlideType[] = [
   'pin_on_image',
   'select_answer',
   'type_answer',
+  'leaderboard',
 ];
 
 export function getLastSlideType(): SlideType {

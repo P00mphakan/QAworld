@@ -37,7 +37,9 @@ import type {
   WordEntry,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
+import { buildDeckResultsSummary } from '../resultsSummary.js';
 import {
+  buildLeaderboardAggregate,
   buildOpenEndedAggregate,
   buildPinOnImageAggregate,
   buildQaAggregate,
@@ -574,6 +576,8 @@ export class MemoryFileStore implements DataStore {
           pins: ev.pins,
           ...(ev.sup ? { supersedes: ev.sup } : {}),
           ...(ev.rms !== undefined ? { responseMs: ev.rms } : {}),
+          ...(ev.ic !== undefined ? { isCorrect: ev.ic } : {}),
+          ...(ev.pts !== undefined ? { points: ev.pts } : {}),
         };
         rt.submissions.set(record.id, record);
         rt.submissionOrder.push(record.id);
@@ -970,6 +974,16 @@ export class MemoryFileStore implements DataStore {
     return this.liveVersions.get(deckId) ?? 0;
   }
 
+  async getVersionAndOnline(
+    deckId: DeckId,
+    windowMs: number = POLL_INTERVALS.onlineWindowMs,
+  ): Promise<{ version: number; onlineParticipants: number }> {
+    await this.ensureInitialized();
+    const version = this.liveVersions.get(deckId) ?? 0;
+    const onlineParticipants = await this.countOnline(deckId, windowMs);
+    return { version, onlineParticipants };
+  }
+
   async addParticipant(deckId: DeckId, sessionId: SessionId, p: Participant): Promise<void> {
     await this.ensureInitialized();
     const deck = this.decks.get(deckId);
@@ -1125,6 +1139,9 @@ export class MemoryFileStore implements DataStore {
         remaining: slide.settings.allowChangeAnswer || submitted === 0 ? 1 : 0,
       };
     }
+    if (slide.type === 'leaderboard') {
+      return { submitted: 0, remaining: 0 };
+    }
     return {
       submitted: submitted > 0 ? 1 : 0,
       remaining: submitted > 0 ? 0 : 1,
@@ -1178,6 +1195,7 @@ export class MemoryFileStore implements DataStore {
       explicitResponseMs: input.responseMs,
       choiceIds: input.choiceIds,
       text: input.text,
+      pins: input.pins,
     });
 
     if (input.slide.type === 'multiple_choice' || input.slide.type === 'select_answer') {
@@ -1401,6 +1419,8 @@ export class MemoryFileStore implements DataStore {
         pins: pins.map((p) => ({ ...p })),
         ...(supersedes ? { supersedes } : {}),
         ...(score.responseMs !== undefined ? { responseMs: score.responseMs } : {}),
+        ...(score.isCorrect !== undefined ? { isCorrect: score.isCorrect } : {}),
+        ...(score.points !== undefined ? { points: score.points } : {}),
       };
       rt.submissions.set(submissionId, record);
       rt.submissionOrder.push(submissionId);
@@ -1427,6 +1447,8 @@ export class MemoryFileStore implements DataStore {
         pins: record.pins,
         ...(supersedes ? { sup: supersedes } : {}),
         ...(score.responseMs !== undefined ? { rms: score.responseMs } : {}),
+        ...(score.isCorrect !== undefined ? { ic: score.isCorrect } : {}),
+        ...(score.points !== undefined ? { pts: score.points } : {}),
       });
 
       await this.bumpVersion(input.deckId);
@@ -1437,9 +1459,16 @@ export class MemoryFileStore implements DataStore {
         accepted: [answerSummary],
         remaining: input.slide.settings.allowChangeAnswer ? 1 : 0,
         pins: record.pins,
+        ...(score.isCorrect !== undefined
+          ? { isCorrect: score.isCorrect, points: score.points ?? 0 }
+          : {}),
       };
       this.recordIdempotency(participant, input.clientSubmissionId, response);
       return { idempotentReplay: false, response, record };
+    }
+
+    if (input.slide.type === 'leaderboard') {
+      throw new AppError('VOTING_LOCKED', 'Leaderboard slide does not accept submissions');
     }
 
     // Word Cloud submission
@@ -1817,6 +1846,15 @@ export class MemoryFileStore implements DataStore {
     if (slide.type === 'type_answer') {
       return buildTypeAnswerAggregate(slide, rt.submissions.values());
     }
+    if (slide.type === 'leaderboard') {
+      return {
+        type: 'leaderboard',
+        slideId: slide.id,
+        totalParticipants: rt.participants.size,
+        entries: [],
+        updatedAt: now,
+      };
+    }
 
     const wc = rt.wc.get(slide.id);
     const top: WordCount[] = wc
@@ -1848,8 +1886,31 @@ export class MemoryFileStore implements DataStore {
     const deck = this.decks.get(deckId);
     const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
     const out: Record<SlideId, SlideAggregate> = {};
+    const leaderboardSlides: Slide[] = [];
     for (const slide of slides) {
-      out[slide.id] = this.buildAggregate(rt, slide);
+      if (slide.type === 'leaderboard') {
+        leaderboardSlides.push(slide);
+      } else {
+        out[slide.id] = this.buildAggregate(rt, slide);
+      }
+    }
+    if (leaderboardSlides.length > 0 && deck) {
+      const allAggs: Record<SlideId, SlideAggregate> = { ...out };
+      for (const s of deck.slides) {
+        if (s.type !== 'leaderboard' && !allAggs[s.id]) {
+          allAggs[s.id] = this.buildAggregate(rt, s);
+        }
+      }
+      const summary = buildDeckResultsSummary({
+        deck,
+        sessionId,
+        participants: Array.from(rt.participants.values()),
+        submissions: Array.from(rt.submissions.values()),
+        aggregates: allAggs,
+      });
+      for (const ls of leaderboardSlides) {
+        out[ls.id] = buildLeaderboardAggregate(ls.id, summary);
+      }
     }
     return out;
   }
