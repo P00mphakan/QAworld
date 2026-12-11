@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Plus,
@@ -73,7 +73,43 @@ export function SlideStrip({
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   const [dragId, setDragId] = useState<SlideId | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [stripWidth, setStripWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('dentqalive_strip_width'));
+      if (Number.isFinite(saved) && saved >= 120 && saved <= 340) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 148;
+  });
+  const [resizing, setResizing] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = stripWidth;
+    setResizing(true);
+    let latestW = startW;
+
+    const onMove = (ev: PointerEvent) => {
+      latestW = Math.round(Math.min(340, Math.max(120, startW + (ev.clientX - startX))));
+      setStripWidth(latestW);
+    };
+    const onUp = () => {
+      setResizing(false);
+      try {
+        window.localStorage.setItem('dentqalive_strip_width', String(latestW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   useEffect(() => {
     if (!menuAnchor) return;
@@ -159,10 +195,14 @@ export function SlideStrip({
   };
 
   return (
-    <nav
-      aria-label="สไลด์"
-      className="bg-[var(--ml-workspace)] border-r border-[var(--ml-divider)] flex flex-row lg:flex-col items-center lg:items-stretch w-full lg:w-[132px] shrink-0 overflow-x-auto lg:overflow-x-visible lg:overflow-y-auto px-2 py-2 lg:py-3 gap-2"
+    <div
+      className="relative flex flex-row w-full lg:w-[var(--strip-w)] shrink-0"
+      style={{ '--strip-w': `${stripWidth}px` } as CSSProperties}
     >
+      <nav
+        aria-label="สไลด์"
+        className="bg-[var(--ml-workspace)] border-r border-[var(--ml-divider)] flex flex-row lg:flex-col items-center lg:items-stretch w-full min-w-0 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto px-2 py-2 lg:py-3 gap-2"
+      >
       <div className="shrink-0 lg:px-1">
         <button
           type="button"
@@ -234,7 +274,7 @@ export function SlideStrip({
                 {idx + 1}
               </span>
 
-              <div className="relative flex flex-col items-center">
+              <div className="relative flex flex-col items-center lg:flex-1 lg:min-w-0">
                 <div
                   role="option"
                   aria-selected={isSelected}
@@ -244,7 +284,7 @@ export function SlideStrip({
                     onSelectSlide(slide.id);
                   }}
                   onKeyDown={(e) => handleOptionKeyDown(idx, slide, e)}
-                  className={`relative w-[88px] aspect-[16/9] rounded-[6px] overflow-hidden cursor-pointer transition-all ${
+                  className={`relative w-[88px] lg:w-full aspect-[16/9] rounded-[6px] overflow-hidden cursor-pointer transition-all ${
                     isSelected
                       ? 'ring-2 ring-[var(--ml-primary)] shadow-[var(--shadow-1)]'
                       : 'shadow-[var(--shadow-1)] hover:ring-1 hover:ring-[var(--ml-border-field)]'
@@ -411,6 +451,36 @@ export function SlideStrip({
           </div>,
           document.body,
         )}
-    </nav>
+      </nav>
+
+      {/* Draggable resize divider on Desktop (lg+) */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="ปรับขนาดแถบสไลด์"
+        aria-valuemin={120}
+        aria-valuemax={340}
+        aria-valuenow={stripWidth}
+        title="ลากเพื่อขยาย/ย่อแถบสไลด์ (ดับเบิลคลิกเพื่อรีเซ็ต)"
+        onPointerDown={startResize}
+        onDoubleClick={() => {
+          setStripWidth(148);
+          try {
+            window.localStorage.setItem('dentqalive_strip_width', '148');
+          } catch {
+            // ignore
+          }
+        }}
+        className="hidden lg:flex items-center justify-center absolute top-0 bottom-0 -right-1.5 w-3 cursor-col-resize select-none z-20 group/resize"
+      >
+        <div
+          className={`w-[3px] h-12 rounded-full transition-colors ${
+            resizing
+              ? 'bg-[var(--ml-primary)] h-full rounded-none'
+              : 'bg-transparent group-hover/resize:bg-[var(--ml-primary)]/70'
+          }`}
+        />
+      </div>
+    </div>
   );
 }

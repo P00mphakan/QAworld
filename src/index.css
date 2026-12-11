@@ -330,45 +330,47 @@ html:has(dialog:modal) {
   }
 }
 
-/* Form validation (:user-invalid + Safari fallback) */
-.ml-field-input {
-  border: 1px solid var(--ml-border-field);
-  border-radius: var(--r-sm);
-  background: var(--ml-canvas);
-  color: var(--ml-ink);
-  padding-block: 0.5em;
-  padding-inline: 0.75em;
-  line-height: 1.5;
-  transition: border-color var(--dur-1) var(--ease-standard), box-shadow var(--dur-1) var(--ease-standard);
-}
+/* Form validation (:user-invalid + Safari fallback) — inside @layer components so Tailwind utilities like pl-9 override cleanly */
+@layer components {
+  .ml-field-input {
+    border: 1px solid var(--ml-border-field);
+    border-radius: var(--r-sm);
+    background: var(--ml-canvas);
+    color: var(--ml-ink);
+    padding-block: 0.5em;
+    padding-inline: 0.75em;
+    line-height: 1.5;
+    transition: border-color var(--dur-1) var(--ease-standard), box-shadow var(--dur-1) var(--ease-standard);
+  }
 
-.ml-field-input:hover:not(:disabled) {
-  border-color: var(--ml-ink-2);
-}
+  .ml-field-input:hover:not(:disabled) {
+    border-color: var(--ml-ink-2);
+  }
 
-.ml-field-input:focus {
-  outline: none;
-  border-color: var(--ml-primary);
-  box-shadow: 0 0 0 2px var(--ml-primary-ring);
-}
+  .ml-field-input:focus {
+    outline: none;
+    border-color: var(--ml-primary);
+    box-shadow: 0 0 0 2px var(--ml-primary-ring);
+  }
 
-.ml-field-input:is(:user-invalid, .user-invalid-fallback) {
-  border-color: var(--ml-danger);
-  box-shadow: 0 0 0 2px var(--ml-danger-soft);
-}
+  .ml-field-input:is(:user-invalid, .user-invalid-fallback) {
+    border-color: var(--ml-danger);
+    box-shadow: 0 0 0 2px var(--ml-danger-soft);
+  }
 
-.ml-field-error {
-  display: none;
-  color: var(--ml-danger);
-  font-size: 0.875rem;
-  line-height: 1.5;
-  align-items: center;
-  gap: 0.375rem;
-  margin-top: 0.375rem;
-}
+  .ml-field-error {
+    display: none;
+    color: var(--ml-danger);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    align-items: center;
+    gap: 0.375rem;
+    margin-top: 0.375rem;
+  }
 
-.ml-field:has(:is(:user-invalid, .user-invalid-fallback)) .ml-field-error {
-  display: flex;
+  .ml-field:has(:is(:user-invalid, .user-invalid-fallback)) .ml-field-error {
+    display: flex;
+  }
 }
 
 /* Native switch control */

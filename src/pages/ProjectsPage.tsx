@@ -726,7 +726,7 @@ export default function ProjectsPage() {
               type="text"
               autoFocus
               maxLength={120}
-              placeholder="เช่น DENT CMU OPEN HOUSE 2026"
+              placeholder="Name Project"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               className="ml-field-input w-full text-sm"
