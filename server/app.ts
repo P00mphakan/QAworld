@@ -1303,7 +1303,8 @@ export function createApp(): express.Express {
       const user = await requireAuth(req, store);
       const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
-      const slideId = (req.body as { slideId?: unknown } | undefined)?.slideId;
+      const startBody = (req.body ?? {}) as { slideId?: unknown; activeSlideId?: unknown };
+      const slideId = startBody.slideId ?? startBody.activeSlideId;
       let targetSlideId = deck.live.activeSlideId ?? deck.slides[0]?.id ?? null;
       if (typeof slideId === 'string') {
         const exists = deck.slides.some((s) => s.id === slideId);
@@ -1330,7 +1331,7 @@ export function createApp(): express.Express {
       if (!wasLive) {
         await logProjectAction(store, saved.id, user, 'live_started', saved.roomCode);
       }
-      res.json({ ok: true, live: saved.live });
+      res.json({ ok: true, deck: saved, live: saved.live });
     }),
   );
 
@@ -1352,7 +1353,7 @@ export function createApp(): express.Express {
       if (wasLive) {
         await logProjectAction(store, saved.id, user, 'live_stopped', saved.roomCode);
       }
-      res.json({ ok: true, live: saved.live });
+      res.json({ ok: true, deck: saved, live: saved.live });
     }),
   );
 
@@ -1422,6 +1423,7 @@ export function createApp(): express.Express {
 
       res.json({
         ok: true,
+        deck: saved,
         live: saved.live,
         slide: savedTarget ? { id: savedTarget.id, state: savedTarget.state } : null,
       });
