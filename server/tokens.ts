@@ -79,6 +79,9 @@ function safeEqualText(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
+/** Participant session token TTL: 30 minutes */
+export const PARTICIPANT_TOKEN_TTL_MS = 30 * 60 * 1000;
+
 /**
  * Issues a stateless participant token: `<pid>.<iat>.<sig>` or `<pid>.<sig>`.
  * Spec includes `(pid, deckId, sessionId, iat)`.
@@ -116,6 +119,9 @@ export function verifyParticipantToken(
   }
   const iat = Number(iatStr);
   if (!Number.isFinite(iat) || iat <= 0) {
+    return { valid: false, reason: 'TOKEN_INVALID' };
+  }
+  if (Date.now() - iat > PARTICIPANT_TOKEN_TTL_MS) {
     return { valid: false, reason: 'TOKEN_INVALID' };
   }
 

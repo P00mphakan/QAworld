@@ -85,6 +85,29 @@ export default function JoinPage() {
 
   const activeCode: RoomCode | null = parsedParamCode;
 
+  const expireClientSession = useCallback(
+    (showNotice = true) => {
+      if (activeCode) {
+        clearRoomIdentity(activeCode);
+      }
+      autoJoinedRef.current = null;
+      setIdentity(null);
+      setSubmittedState(null);
+      setEditingAnswer(true);
+      setSubmitError(null);
+      setRenameDialogOpen(false);
+      if (showNotice) {
+        setToast({
+          id: String(Date.now()),
+          message: 'เซสชันหมดอายุ (ครบ 30 นาที) กรุณาใส่ชื่อใหม่อีกครั้ง',
+          tone: 'info',
+          durationMs: 5000,
+        });
+      }
+    },
+    [activeCode],
+  );
+
   const applyRoomUpdate = useCallback(
     (nextRoom: PublicRoomState) => {
       if (nextRoom.v < roomVersionRef.current) {
@@ -191,12 +214,11 @@ export default function JoinPage() {
     void api
       .joinRoom(activeCode, { name: savedName })
       .then((res) => {
-        const nextId: RoomIdentity = {
+        const nextId = setRoomIdentity(activeCode, {
           participantId: res.participantId,
           token: res.token,
           name: res.name,
-        };
-        setRoomIdentity(activeCode, nextId);
+        });
         setIdentity(nextId);
         applyRoomUpdate(res.room);
       })
@@ -256,6 +278,43 @@ export default function JoinPage() {
     };
   }, [activeCode, fetchRoomStateOnce]);
 
+  // Enforce 30-minute client session TTL even while tab stays open or resumes from background
+  useEffect(() => {
+    if (!activeCode || !identity) return;
+
+    const checkExpired = () => {
+      const fresh = getRoomIdentity(activeCode);
+      if (!fresh) {
+        expireClientSession(true);
+        return true;
+      }
+      return false;
+    };
+
+    if (checkExpired()) return;
+
+    const remainingMs =
+      typeof identity.expiresAt === 'number' ? Math.max(0, identity.expiresAt - Date.now()) : 0;
+    const timerId = window.setTimeout(() => {
+      checkExpired();
+    }, remainingMs + 250);
+
+    const onWakeCheck = () => {
+      if (!document.hidden) {
+        checkExpired();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onWakeCheck);
+    window.addEventListener('focus', onWakeCheck);
+
+    return () => {
+      window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onWakeCheck);
+      window.removeEventListener('focus', onWakeCheck);
+    };
+  }, [activeCode, identity, expireClientSession]);
+
   // Presence ping every 60s ± 15s jitter while visible and joined
   useEffect(() => {
     if (!activeCode || !identity) return;
@@ -264,7 +323,12 @@ export default function JoinPage() {
 
     const pingNow = () => {
       if (disposed || document.hidden || !navigator.onLine) return;
-      void api.ping(activeCode, identity.token).catch(() => {});
+      void api.ping(activeCode, identity.token).catch((err) => {
+        if (disposed) return;
+        if (err instanceof ApiError && err.code === 'TOKEN_INVALID') {
+          expireClientSession(true);
+        }
+      });
     };
 
     const schedulePing = () => {
@@ -289,7 +353,7 @@ export default function JoinPage() {
       if (timerId !== null) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [activeCode, identity]);
+  }, [activeCode, identity, expireClientSession]);
 
   // Sync personal status on initial load / slide change when joined
   useEffect(() => {
@@ -313,23 +377,29 @@ export default function JoinPage() {
       })
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof ApiError && (err.code === 'SESSION_RESET' || err.code === 'TOKEN_INVALID')) {
-          // Re-join cleanly with existing name
+        if (err instanceof ApiError && err.code === 'TOKEN_INVALID') {
+          expireClientSession(true);
+          return;
+        }
+        if (err instanceof ApiError && err.code === 'SESSION_RESET') {
+          // Only re-join if local 30-min session is still valid
+          if (!getRoomIdentity(activeCode)) {
+            expireClientSession(true);
+            return;
+          }
           void api
             .joinRoom(activeCode, { name: identity.name })
             .then((res) => {
-              const nextId: RoomIdentity = {
+              const nextId = setRoomIdentity(activeCode, {
                 participantId: res.participantId,
                 token: res.token,
                 name: res.name,
-              };
-              setRoomIdentity(activeCode, nextId);
+              });
               setIdentity(nextId);
               applyRoomUpdate(res.room);
             })
             .catch(() => {
-              clearRoomIdentity(activeCode);
-              setIdentity(null);
+              expireClientSession(false);
             });
         }
       });
@@ -337,7 +407,7 @@ export default function JoinPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeCode, identity, room?.slide?.id, applyRoomUpdate]);
+  }, [activeCode, identity, room?.slide?.id, applyRoomUpdate, expireClientSession]);
 
   const handleJoinWithName = async (name: string) => {
     if (!activeCode) return;
@@ -349,12 +419,12 @@ export default function JoinPage() {
         participantId: identity?.participantId,
         token: identity?.token,
       });
-      const nextId: RoomIdentity = {
+      const nextId = setRoomIdentity(activeCode, {
         participantId: res.participantId,
         token: res.token,
         name: res.name,
-      };
-      setRoomIdentity(activeCode, nextId);
+        expiresAt: identity?.token === res.token ? identity.expiresAt : undefined,
+      });
       setIdentity(nextId);
       applyRoomUpdate(res.room);
       setRenameDialogOpen(false);
@@ -416,17 +486,21 @@ export default function JoinPage() {
       try {
         res = await attemptSubmit(identity.token);
       } catch (err) {
-        if (
-          err instanceof ApiError &&
-          (err.code === 'SESSION_RESET' || err.code === 'TOKEN_INVALID')
-        ) {
+        if (err instanceof ApiError && err.code === 'TOKEN_INVALID') {
+          expireClientSession(true);
+          return false;
+        }
+        if (err instanceof ApiError && err.code === 'SESSION_RESET') {
+          if (!getRoomIdentity(activeCode)) {
+            expireClientSession(true);
+            return false;
+          }
           const rejoined = await api.joinRoom(activeCode, { name: identity.name });
-          const nextId: RoomIdentity = {
+          const nextId = setRoomIdentity(activeCode, {
             participantId: rejoined.participantId,
             token: rejoined.token,
             name: rejoined.name,
-          };
-          setRoomIdentity(activeCode, nextId);
+          });
           setIdentity(nextId);
           res = await attemptSubmit(nextId.token);
         } else {
