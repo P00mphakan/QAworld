@@ -1,4 +1,4 @@
-import type { OptionId, ParticipantId, RoomCode, SlideId } from '../../shared/types.js';
+import type { OptionId, ParticipantId, RoomCode, SlideId, SlideType } from '../../shared/types.js';
 
 const NAME_KEY = 'mentilive.name';
 const BASE_URL_KEY = 'mentilive.baseUrl';
@@ -154,11 +154,21 @@ export function setShortcutsDisabled(disabled: boolean): void {
   }
 }
 
-export function getLastSlideType(): 'wordcloud' | 'multiple_choice' {
+const VALID_SLIDE_TYPES: SlideType[] = [
+  'wordcloud',
+  'multiple_choice',
+  'open_ended',
+  'qa',
+  'pin_on_image',
+  'select_answer',
+  'type_answer',
+];
+
+export function getLastSlideType(): SlideType {
   const v = safeGet(localStorage, LAST_SLIDE_TYPE_KEY);
-  return v === 'multiple_choice' ? 'multiple_choice' : 'wordcloud';
+  return VALID_SLIDE_TYPES.includes(v as SlideType) ? (v as SlideType) : 'wordcloud';
 }
 
-export function setLastSlideType(type: 'wordcloud' | 'multiple_choice'): void {
+export function setLastSlideType(type: SlideType): void {
   safeSet(localStorage, LAST_SLIDE_TYPE_KEY, type);
 }

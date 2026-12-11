@@ -12,6 +12,9 @@ import type {
   Participant,
   ParticipantId,
   ProjectLogEntry,
+  QaAggregate,
+  QaSlide,
+  QaUpvoteResponse,
   RoomCode,
   SessionId,
   Slide,
@@ -20,12 +23,20 @@ import type {
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  TypeAnswerAggregate,
+  TypeAnswerSlide,
   UserAccount,
   UserId,
   WordCloudAggregate,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
-import { computeSubmissionScore } from './scoring.js';
+import {
+  buildOpenEndedAggregate,
+  buildPinOnImageAggregate,
+  buildQaAggregate,
+  buildTypeAnswerAggregate,
+} from './aggregates.js';
+import { computeQuizPoints, computeSubmissionScore, isTypeAnswerMatch } from './scoring.js';
 import type {
   DataStore,
   SessionStats,
@@ -120,6 +131,7 @@ local ttl = tonumber(ARGV[14])
 local responseMs = tonumber(ARGV[15])
 local isCorrectArg = ARGV[16]
 local pointsArg = tonumber(ARGV[17])
+local slideTypeArg = ARGV[18] or 'multiple_choice'
 
 local pRaw = redis.call('HGET', pKey, pid)
 local pName = fallbackName
@@ -167,20 +179,26 @@ if prevRaw then
       redis.call('HINCRBY', mcKey, '_sel', -1)
     end
   end
+  if prev.isCorrect then
+    redis.call('HINCRBY', mcKey, '_cor', -1)
+  end
 end
 
 for _, oid in ipairs(choiceIds) do
   redis.call('HINCRBY', mcKey, oid, 1)
   redis.call('HINCRBY', mcKey, '_sel', 1)
 end
-redis.call('HSET', mcaKey, pid, cjson.encode({ submissionId = submissionId, choiceIds = choiceIds }))
+if isCorrectArg == '1' then
+  redis.call('HINCRBY', mcKey, '_cor', 1)
+end
+redis.call('HSET', mcaKey, pid, cjson.encode({ submissionId = submissionId, choiceIds = choiceIds, isCorrect = (isCorrectArg == '1') }))
 
 local rec = {
   id = submissionId,
   deckId = deckId,
   sessionId = sessionId,
   slideId = slideId,
-  slideType = 'multiple_choice',
+  slideType = slideTypeArg,
   participantId = pid,
   participantName = pName,
   clientSubmissionId = cid,
@@ -229,6 +247,16 @@ local resp = {
   remaining = remaining,
   choiceIds = choiceIds
 }
+if slideTypeArg == 'select_answer' then
+  if isCorrectArg == '1' then
+    resp.isCorrect = true
+  elseif isCorrectArg == '0' then
+    resp.isCorrect = false
+  end
+  if pointsArg then
+    resp.points = pointsArg
+  end
+end
 
 table.insert(cidCache.order, cid)
 cidCache.map[cid] = resp
@@ -464,7 +492,7 @@ end
 rec.deleted = true
 redis.call('HSET', subKey, id, cjson.encode(rec))
 
-if rec.slideType == 'multiple_choice' then
+if rec.slideType == 'multiple_choice' or rec.slideType == 'select_answer' then
   if not rec.replaced then
     local mcaRaw = redis.call('HGET', auxKey1, rec.participantId)
     if mcaRaw then
@@ -476,11 +504,15 @@ if rec.slideType == 'multiple_choice' then
           local ns = redis.call('HINCRBY', targetKey, '_sel', -1)
           if ns < 0 then redis.call('HSET', targetKey, '_sel', 0) end
         end
+        if cur.isCorrect then
+          local nc = redis.call('HINCRBY', targetKey, '_cor', -1)
+          if nc < 0 then redis.call('HSET', targetKey, '_cor', 0) end
+        end
         redis.call('HDEL', auxKey1, rec.participantId)
       end
     end
   end
-else
+elseif rec.slideType == 'wordcloud' then
   if rec.words then
     local curTotal = tonumber(redis.call('HGET', wcMetaKey, 'totalEntries') or '0')
     local nextTotal = math.max(0, curTotal - #rec.words)
@@ -516,10 +548,236 @@ else
       end
     end
   end
+else
+  local spRaw = redis.call('HGET', auxKey1, rec.participantId)
+  if spRaw then
+    local sp = cjson.decode(spRaw)
+    if sp.n then
+      sp.n = math.max(0, sp.n - 1)
+      if sp.n == 0 then
+        redis.call('HDEL', auxKey1, rec.participantId)
+      else
+        redis.call('HSET', auxKey1, rec.participantId, cjson.encode(sp))
+      end
+    elseif sp.sid == id then
+      redis.call('HDEL', auxKey1, rec.participantId)
+    end
+  end
 end
 
 redis.call('INCR', verKey)
 return cjson.encode({ deleted = true, slideId = rec.slideId })
+`;
+
+const SUBMIT_GENERIC_LUA = `
+local pKey = KEYS[1]
+local cidKey = KEYS[2]
+local spKey = KEYS[3]
+local subKey = KEYS[4]
+local subiKey = KEYS[5]
+local suballKey = KEYS[6]
+local feedKey = KEYS[7]
+local verKey = KEYS[8]
+local onlineKey = KEYS[9]
+
+local deckId = ARGV[1]
+local sessionId = ARGV[2]
+local slideId = ARGV[3]
+local slideType = ARGV[4]
+local pid = ARGV[5]
+local fallbackName = ARGV[6]
+local cid = ARGV[7]
+local submissionId = ARGV[8]
+local nowMs = tonumber(ARGV[9])
+local maxAllowed = tonumber(ARGV[10])
+local allowReplace = ARGV[11] == '1'
+local showNames = ARGV[12] == '1'
+local payload = cjson.decode(ARGV[13])
+local feedAnswer = ARGV[14]
+local maxParticipants = tonumber(ARGV[15])
+local ttl = tonumber(ARGV[16])
+local responseMs = tonumber(ARGV[17])
+local isCorrectArg = ARGV[18]
+local pointsArg = tonumber(ARGV[19])
+
+local pRaw = redis.call('HGET', pKey, pid)
+local pName = fallbackName
+if not pRaw then
+  if redis.call('HLEN', pKey) >= maxParticipants then
+    return cjson.encode({ err = 'ROOM_FULL' })
+  end
+  local pObj = { id = pid, sessionId = sessionId, name = fallbackName, joinedAt = nowMs, lastSeenAt = nowMs }
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+else
+  local pObj = cjson.decode(pRaw)
+  pName = pObj.name or fallbackName
+  pObj.lastSeenAt = nowMs
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+end
+
+local cidRaw = redis.call('GET', cidKey)
+local cidCache = { order = {}, map = {} }
+if cidRaw then
+  cidCache = cjson.decode(cidRaw)
+  if cidCache.map and cidCache.map[cid] then
+    return cjson.encode({ replay = true, response = cidCache.map[cid] })
+  end
+end
+
+local spRaw = redis.call('HGET', spKey, pid)
+local supersedes = nil
+local newCount = 1
+if allowReplace then
+  if spRaw then
+    local sp = cjson.decode(spRaw)
+    if sp.sid then
+      supersedes = sp.sid
+      local oldSubRaw = redis.call('HGET', subKey, supersedes)
+      if oldSubRaw then
+        local oldSub = cjson.decode(oldSubRaw)
+        oldSub.replaced = true
+        redis.call('HSET', subKey, supersedes, cjson.encode(oldSub))
+      end
+    end
+  end
+  redis.call('HSET', spKey, pid, cjson.encode({ sid = submissionId }))
+else
+  local curCount = 0
+  if spRaw then
+    local sp = cjson.decode(spRaw)
+    curCount = sp.n or 0
+  end
+  if curCount >= maxAllowed then
+    if maxAllowed == 1 then
+      return cjson.encode({ err = 'ALREADY_ANSWERED' })
+    end
+    return cjson.encode({ err = 'SUBMISSION_LIMIT_REACHED' })
+  end
+  newCount = curCount + 1
+  redis.call('HSET', spKey, pid, cjson.encode({ n = newCount }))
+end
+
+local rec = {
+  id = submissionId,
+  deckId = deckId,
+  sessionId = sessionId,
+  slideId = slideId,
+  slideType = slideType,
+  participantId = pid,
+  participantName = pName,
+  clientSubmissionId = cid,
+  submittedAt = nowMs
+}
+if payload.text ~= nil then rec.text = payload.text end
+if payload.pins ~= nil then rec.pins = payload.pins end
+if slideType == 'qa' then
+  rec.upvotes = 0
+  rec.answered = false
+end
+if supersedes then rec.supersedes = supersedes end
+if responseMs then rec.responseMs = responseMs end
+if isCorrectArg == '1' then
+  rec.isCorrect = true
+elseif isCorrectArg == '0' then
+  rec.isCorrect = false
+end
+if pointsArg then rec.points = pointsArg end
+
+redis.call('HSET', subKey, submissionId, cjson.encode(rec))
+redis.call('ZADD', subiKey, nowMs, submissionId)
+redis.call('ZADD', suballKey, nowMs, submissionId)
+
+local feedName = ''
+if showNames then feedName = pName end
+local feedItem = {
+  submissionId = submissionId,
+  slideId = slideId,
+  participantId = pid,
+  name = feedName,
+  answer = feedAnswer,
+  ts = nowMs
+}
+redis.call('LPUSH', feedKey, cjson.encode(feedItem))
+redis.call('LTRIM', feedKey, 0, 199)
+redis.call('INCR', verKey)
+redis.call('ZADD', onlineKey, nowMs, pid)
+
+local remaining = 0
+if allowReplace then
+  remaining = 1
+else
+  remaining = math.max(0, maxAllowed - newCount)
+end
+
+local resp = {
+  ok = true,
+  submissionId = submissionId,
+  accepted = { feedAnswer },
+  remaining = remaining
+}
+if payload.pins ~= nil then resp.pins = payload.pins end
+if slideType == 'type_answer' then
+  if isCorrectArg == '1' then
+    resp.isCorrect = true
+  elseif isCorrectArg == '0' then
+    resp.isCorrect = false
+  end
+  if pointsArg then resp.points = pointsArg end
+end
+
+table.insert(cidCache.order, cid)
+cidCache.map[cid] = resp
+while #cidCache.order > 16 do
+  local dropCid = table.remove(cidCache.order, 1)
+  cidCache.map[dropCid] = nil
+end
+redis.call('SET', cidKey, cjson.encode(cidCache), 'EX', 3600)
+
+redis.call('EXPIRE', pKey, ttl)
+redis.call('EXPIRE', spKey, ttl)
+redis.call('EXPIRE', subKey, ttl)
+redis.call('EXPIRE', subiKey, ttl)
+redis.call('EXPIRE', suballKey, ttl)
+redis.call('EXPIRE', feedKey, ttl)
+
+return cjson.encode({ replay = false, response = resp })
+`;
+
+const QA_UPVOTE_LUA = `
+local subKey = KEYS[1]
+local qaUpKey = KEYS[2]
+local verKey = KEYS[3]
+
+local id = ARGV[1]
+local slideId = ARGV[2]
+local pid = ARGV[3]
+local ttl = tonumber(ARGV[4])
+
+local raw = redis.call('HGET', subKey, id)
+if not raw then
+  return cjson.encode({ err = 'SUBMISSION_NOT_FOUND' })
+end
+local rec = cjson.decode(raw)
+if rec.deleted or rec.slideId ~= slideId or rec.slideType ~= 'qa' then
+  return cjson.encode({ err = 'SUBMISSION_NOT_FOUND' })
+end
+
+local upvoted = false
+if redis.call('SISMEMBER', qaUpKey, pid) == 1 then
+  redis.call('SREM', qaUpKey, pid)
+  upvoted = false
+else
+  redis.call('SADD', qaUpKey, pid)
+  upvoted = true
+end
+
+local upvotes = redis.call('SCARD', qaUpKey)
+rec.upvotes = upvotes
+redis.call('HSET', subKey, id, cjson.encode(rec))
+redis.call('EXPIRE', qaUpKey, ttl)
+redis.call('INCR', verKey)
+
+return cjson.encode({ ok = true, submissionId = id, upvotes = upvotes, upvoted = upvoted })
 `;
 
 export class UpstashRedisStore implements DataStore {
@@ -654,6 +912,12 @@ export class UpstashRedisStore implements DataStore {
   }
   private kFeed(d: DeckId, s: SessionId): string {
     return `ml:feed:{${d}}:${s}`;
+  }
+  private kSlidePart(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:sp:{${d}}:${s}:${slideId}`;
+  }
+  private kQaUp(d: DeckId, s: SessionId, slideId: SlideId, subId: SubmissionId): string {
+    return `ml:qaup:{${d}}:${s}:${slideId}:${subId}`;
   }
   private kLogs(d: DeckId): string {
     return `ml:logs:{${d}}`;
@@ -969,7 +1233,7 @@ export class UpstashRedisStore implements DataStore {
     slide: Slide,
     pid: ParticipantId,
   ): Promise<MySlideStatus> {
-    if (slide.type === 'multiple_choice') {
+    if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
       const raw = await this.cmd<string | null>([
         'HGET',
         this.kMcAns(deckId, sessionId, slide.id),
@@ -979,19 +1243,52 @@ export class UpstashRedisStore implements DataStore {
       const parsed = JSON.parse(raw) as { choiceIds?: OptionId[] };
       return {
         submitted: 1,
-        remaining: slide.settings.allowChangeAnswer ? 1 : 0,
+        remaining:
+          slide.type === 'multiple_choice' && slide.settings.allowChangeAnswer ? 1 : 0,
         choiceIds: parsed.choiceIds ?? [],
+      };
+    }
+
+    if (slide.type === 'wordcloud') {
+      const raw = await this.cmd<string | null>([
+        'HGET',
+        this.kWcPart(deckId, sessionId, slide.id),
+        pid,
+      ]);
+      const maxAllowed = slide.settings.allowMultipleSubmissions
+        ? slide.settings.maxSubmissionsPerParticipant
+        : 1;
+      if (!raw) return { submitted: 0, remaining: maxAllowed };
+      const parsed = JSON.parse(raw) as { n?: number };
+      const submitted = parsed.n ?? 0;
+      return {
+        submitted,
+        remaining: Math.max(0, maxAllowed - submitted),
       };
     }
 
     const raw = await this.cmd<string | null>([
       'HGET',
-      this.kWcPart(deckId, sessionId, slide.id),
+      this.kSlidePart(deckId, sessionId, slide.id),
       pid,
     ]);
-    const maxAllowed = slide.settings.allowMultipleSubmissions
-      ? slide.settings.maxSubmissionsPerParticipant
-      : 1;
+    if (slide.type === 'pin_on_image') {
+      const has = Boolean(raw);
+      return {
+        submitted: has ? 1 : 0,
+        remaining: slide.settings.allowChangeAnswer || !has ? 1 : 0,
+      };
+    }
+    const maxAllowed =
+      slide.type === 'open_ended'
+        ? slide.settings.allowMultipleSubmissions
+          ? slide.settings.maxSubmissionsPerParticipant
+          : 1
+        : slide.type === 'qa'
+          ? slide.settings.allowMultipleQuestions
+            ? slide.settings.maxQuestionsPerParticipant
+            : 1
+          : 1;
     if (!raw) return { submitted: 0, remaining: maxAllowed };
     const parsed = JSON.parse(raw) as { n?: number };
     const submitted = parsed.n ?? 0;
@@ -1010,12 +1307,15 @@ export class UpstashRedisStore implements DataStore {
       slideActivatedAt: input.slideActivatedAt,
       explicitResponseMs: input.responseMs,
       choiceIds: input.choiceIds,
+      text: input.text,
     });
 
-    if (input.slide.type === 'multiple_choice') {
+    if (input.slide.type === 'multiple_choice' || input.slide.type === 'select_answer') {
       const choiceIds = input.choiceIds ?? [];
       const labelMap = new Map(input.slide.options.map((o) => [o.id, o.label]));
       const choiceLabels = choiceIds.map((id) => labelMap.get(id) ?? id);
+      const allowChange =
+        input.slide.type === 'multiple_choice' && input.slide.settings.allowChangeAnswer;
 
       const raw = await this.evalScript<string>(
         SUBMIT_MC_LUA,
@@ -1040,10 +1340,94 @@ export class UpstashRedisStore implements DataStore {
           input.clientSubmissionId,
           submissionId,
           now,
-          input.slide.settings.allowChangeAnswer ? '1' : '0',
+          allowChange ? '1' : '0',
           input.showNamesInFeed ? '1' : '0',
           JSON.stringify(choiceIds),
           JSON.stringify(choiceLabels),
+          LIMITS.maxParticipantsPerSession,
+          TTL_30D,
+          score.responseMs !== undefined ? String(score.responseMs) : '',
+          score.isCorrect === undefined ? '' : score.isCorrect ? '1' : '0',
+          score.points !== undefined ? String(score.points) : '',
+          input.slide.type,
+        ],
+      );
+
+      const parsed = JSON.parse(raw) as {
+        err?: string;
+        replay?: boolean;
+        response?: SubmitResponse;
+      };
+      if (parsed.err === 'ROOM_FULL') {
+        throw new AppError('ROOM_FULL', 'Room has reached participant capacity', {
+          retryAfterS: 10,
+        });
+      }
+      if (parsed.err === 'ALREADY_ANSWERED') {
+        throw new AppError('ALREADY_ANSWERED', 'You have already answered this question');
+      }
+      if (!parsed.response) {
+        throw new AppError('INTERNAL', 'Unexpected submit response');
+      }
+      return {
+        idempotentReplay: Boolean(parsed.replay),
+        response: parsed.response,
+      };
+    }
+
+    if (
+      input.slide.type === 'open_ended' ||
+      input.slide.type === 'qa' ||
+      input.slide.type === 'type_answer' ||
+      input.slide.type === 'pin_on_image'
+    ) {
+      const isPin = input.slide.type === 'pin_on_image';
+      const pins = isPin ? input.pins ?? [] : undefined;
+      const text = !isPin ? input.text ?? '' : undefined;
+      const feedAnswer = isPin
+        ? (pins ?? []).map((p) => `(${p.x.toFixed(0)}%, ${p.y.toFixed(0)}%)`).join(', ')
+        : text ?? '';
+      const allowReplace =
+        input.slide.type === 'pin_on_image' && input.slide.settings.allowChangeAnswer;
+      const maxAllowed =
+        input.slide.type === 'open_ended'
+          ? input.slide.settings.allowMultipleSubmissions
+            ? input.slide.settings.maxSubmissionsPerParticipant
+            : 1
+          : input.slide.type === 'qa'
+            ? input.slide.settings.allowMultipleQuestions
+              ? input.slide.settings.maxQuestionsPerParticipant
+              : 1
+            : 1;
+
+      const raw = await this.evalScript<string>(
+        SUBMIT_GENERIC_LUA,
+        [
+          this.kParticipants(input.deckId, input.sessionId),
+          this.kCid(input.deckId, input.sessionId, input.participantId),
+          this.kSlidePart(input.deckId, input.sessionId, input.slide.id),
+          this.kSub(input.deckId, input.sessionId),
+          this.kSubIndex(input.deckId, input.sessionId, input.slide.id),
+          this.kSubAll(input.deckId, input.sessionId),
+          this.kFeed(input.deckId, input.sessionId),
+          this.kVer(input.deckId),
+          this.kOnline(input.deckId),
+        ],
+        [
+          input.deckId,
+          input.sessionId,
+          input.slide.id,
+          input.slide.type,
+          input.participantId,
+          input.participantName,
+          input.clientSubmissionId,
+          submissionId,
+          now,
+          maxAllowed,
+          allowReplace ? '1' : '0',
+          input.showNamesInFeed ? '1' : '0',
+          JSON.stringify(isPin ? { pins } : { text }),
+          feedAnswer,
           LIMITS.maxParticipantsPerSession,
           TTL_30D,
           score.responseMs !== undefined ? String(score.responseMs) : '',
@@ -1063,7 +1447,13 @@ export class UpstashRedisStore implements DataStore {
         });
       }
       if (parsed.err === 'ALREADY_ANSWERED') {
-        throw new AppError('ALREADY_ANSWERED', 'You have already answered this question');
+        throw new AppError('ALREADY_ANSWERED', 'You have already submitted an answer');
+      }
+      if (parsed.err === 'SUBMISSION_LIMIT_REACHED') {
+        throw new AppError(
+          'SUBMISSION_LIMIT_REACHED',
+          'Submission limit reached for this question',
+        );
       }
       if (!parsed.response) {
         throw new AppError('INTERNAL', 'Unexpected submit response');
@@ -1164,7 +1554,7 @@ export class UpstashRedisStore implements DataStore {
     if (rec.deleted) return { deleted: false, aggregate: null };
 
     const keys =
-      rec.slideType === 'multiple_choice'
+      rec.slideType === 'multiple_choice' || rec.slideType === 'select_answer'
         ? [
             subKey,
             this.kVer(deckId),
@@ -1173,14 +1563,23 @@ export class UpstashRedisStore implements DataStore {
             this.kMcAns(deckId, sessionId, rec.slideId),
             this.kMcAns(deckId, sessionId, rec.slideId),
           ]
-        : [
-            subKey,
-            this.kVer(deckId),
-            this.kWc(deckId, sessionId, rec.slideId),
-            this.kWcPart(deckId, sessionId, rec.slideId),
-            this.kWcText(deckId, sessionId, rec.slideId),
-            this.kWcMeta(deckId, sessionId, rec.slideId),
-          ];
+        : rec.slideType === 'wordcloud'
+          ? [
+              subKey,
+              this.kVer(deckId),
+              this.kWc(deckId, sessionId, rec.slideId),
+              this.kWcPart(deckId, sessionId, rec.slideId),
+              this.kWcText(deckId, sessionId, rec.slideId),
+              this.kWcMeta(deckId, sessionId, rec.slideId),
+            ]
+          : [
+              subKey,
+              this.kVer(deckId),
+              this.kSlidePart(deckId, sessionId, rec.slideId),
+              this.kSlidePart(deckId, sessionId, rec.slideId),
+              this.kSlidePart(deckId, sessionId, rec.slideId),
+              this.kSlidePart(deckId, sessionId, rec.slideId),
+            ];
 
     const resRaw = await this.evalScript<string>(DELETE_SUB_LUA, keys, [id]);
     const res = JSON.parse(resRaw) as { deleted?: boolean; slideId?: string };
@@ -1223,12 +1622,113 @@ export class UpstashRedisStore implements DataStore {
       ['DEL', this.kWcText(deckId, sessionId, slide.id)],
       ['DEL', this.kWcPart(deckId, sessionId, slide.id)],
       ['DEL', this.kWcMeta(deckId, sessionId, slide.id)],
+      ['DEL', this.kSlidePart(deckId, sessionId, slide.id)],
       ['DEL', this.kSubIndex(deckId, sessionId, slide.id)],
       ['INCR', this.kVer(deckId)],
     ];
     await this.pipeline(cmds);
     const aggs = await this.getAggregates(deckId, sessionId, [slide]);
     return aggs[slide.id]!;
+  }
+
+  async toggleQaUpvote(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId: SlideId,
+    submissionId: SubmissionId,
+    participantId: ParticipantId,
+  ): Promise<QaUpvoteResponse> {
+    const raw = await this.evalScript<string>(
+      QA_UPVOTE_LUA,
+      [
+        this.kSub(deckId, sessionId),
+        this.kQaUp(deckId, sessionId, slideId, submissionId),
+        this.kVer(deckId),
+      ],
+      [submissionId, slideId, participantId, TTL_30D],
+    );
+    const parsed = JSON.parse(raw) as QaUpvoteResponse & { err?: string };
+    if (parsed.err === 'SUBMISSION_NOT_FOUND') {
+      throw new AppError('SUBMISSION_NOT_FOUND', 'Question not found');
+    }
+    return {
+      ok: true,
+      submissionId: parsed.submissionId,
+      upvotes: parsed.upvotes,
+      upvoted: parsed.upvoted,
+    };
+  }
+
+  async setQaAnswered(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: QaSlide,
+    submissionId: SubmissionId,
+    answered: boolean,
+  ): Promise<QaAggregate> {
+    const subKey = this.kSub(deckId, sessionId);
+    const raw = await this.cmd<string | null>(['HGET', subKey, submissionId]);
+    if (!raw) throw new AppError('SUBMISSION_NOT_FOUND', 'Question not found');
+    const rec = JSON.parse(raw) as SubmissionRecord;
+    if (rec.deleted || rec.slideId !== slide.id || rec.slideType !== 'qa') {
+      throw new AppError('SUBMISSION_NOT_FOUND', 'Question not found');
+    }
+    rec.answered = answered;
+    await this.pipeline([
+      ['HSET', subKey, submissionId, JSON.stringify(rec)],
+      ['INCR', this.kVer(deckId)],
+    ]);
+    const aggs = await this.getAggregates(deckId, sessionId, [slide]);
+    return aggs[slide.id] as QaAggregate;
+  }
+
+  async approveTypeAnswer(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: TypeAnswerSlide,
+    answerText: string,
+  ): Promise<TypeAnswerAggregate> {
+    const subKey = this.kSub(deckId, sessionId);
+    const ids = await this.cmd<string[]>([
+      'ZREVRANGE',
+      this.kSubIndex(deckId, sessionId, slide.id),
+      0,
+      1999,
+    ]);
+    const augmentedSlide: TypeAnswerSlide = {
+      ...slide,
+      settings: {
+        ...slide.settings,
+        acceptedAnswers: slide.settings.acceptedAnswers.includes(answerText)
+          ? slide.settings.acceptedAnswers
+          : [...slide.settings.acceptedAnswers, answerText],
+      },
+    };
+    if (ids.length > 0) {
+      const raws = await this.cmd<Array<string | null>>(['HMGET', subKey, ...ids]);
+      const updates: (string | number)[][] = [];
+      for (const raw of raws) {
+        if (!raw) continue;
+        const rec = JSON.parse(raw) as SubmissionRecord;
+        if (rec.deleted || rec.slideId !== slide.id || rec.slideType !== 'type_answer') continue;
+        if (!rec.isCorrect && rec.text && isTypeAnswerMatch(augmentedSlide, rec.text)) {
+          rec.isCorrect = true;
+          rec.points = computeQuizPoints({
+            isCorrect: true,
+            fasterGetsMorePoints: augmentedSlide.settings.fasterGetsMorePoints,
+            timerSeconds: augmentedSlide.settings.timerSeconds,
+            responseMs: rec.responseMs,
+          });
+          updates.push(['HSET', subKey, rec.id, JSON.stringify(rec)]);
+        }
+      }
+      updates.push(['INCR', this.kVer(deckId)]);
+      await this.pipeline(updates);
+    } else {
+      await this.bumpVersion(deckId);
+    }
+    const aggs = await this.getAggregates(deckId, sessionId, [augmentedSlide]);
+    return aggs[slide.id] as TypeAnswerAggregate;
   }
 
   async getAggregates(
@@ -1238,20 +1738,33 @@ export class UpstashRedisStore implements DataStore {
   ): Promise<Record<SlideId, SlideAggregate>> {
     if (slides.length === 0) return {};
     const cmds: (string | number)[][] = [];
-    const meta: Array<{ slide: Slide; kind: 'mc' | 'wc'; startIdx: number }> = [];
+    const meta: Array<{
+      slide: Slide;
+      kind: 'mc' | 'wc' | 'records';
+      startIdx: number;
+    }> = [];
 
     for (const slide of slides) {
       const startIdx = cmds.length;
-      if (slide.type === 'multiple_choice') {
+      if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
         cmds.push(['HGETALL', this.kMc(deckId, sessionId, slide.id)]);
         cmds.push(['HLEN', this.kMcAns(deckId, sessionId, slide.id)]);
         meta.push({ slide, kind: 'mc', startIdx });
-      } else {
-        cmds.push(['ZREVRANGE', this.kWc(deckId, sessionId, slide.id), 0, LIMITS.wcTopN - 1, 'WITHSCORES']);
+      } else if (slide.type === 'wordcloud') {
+        cmds.push([
+          'ZREVRANGE',
+          this.kWc(deckId, sessionId, slide.id),
+          0,
+          LIMITS.wcTopN - 1,
+          'WITHSCORES',
+        ]);
         cmds.push(['ZCARD', this.kWc(deckId, sessionId, slide.id)]);
         cmds.push(['HLEN', this.kWcPart(deckId, sessionId, slide.id)]);
         cmds.push(['HGETALL', this.kWcMeta(deckId, sessionId, slide.id)]);
         meta.push({ slide, kind: 'wc', startIdx });
+      } else {
+        cmds.push(['ZREVRANGE', this.kSubIndex(deckId, sessionId, slide.id), 0, 1999]);
+        meta.push({ slide, kind: 'records', startIdx });
       }
     }
 
@@ -1259,9 +1772,10 @@ export class UpstashRedisStore implements DataStore {
     const out: Record<SlideId, SlideAggregate> = {};
     const now = Date.now();
 
-    // Collect WC keys to batch-fetch display texts
     const wcTextRequests: Array<{ slideId: SlideId; keys: string[]; resultIdx: number }> = [];
     const wcTextCmds: (string | number)[][] = [];
+    const recRequests: Array<{ slide: Slide; resultIdx: number }> = [];
+    const recCmds: (string | number)[][] = [];
 
     for (const m of meta) {
       if (m.kind === 'mc') {
@@ -1269,29 +1783,44 @@ export class UpstashRedisStore implements DataStore {
         const respondents = Number(results[m.startIdx + 1] ?? 0);
         const counts: Record<OptionId, number> = {};
         const slide = m.slide;
-        if (slide.type === 'multiple_choice') {
+        if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
           for (const opt of slide.options) counts[opt.id] = 0;
         }
         let totalSelections = 0;
+        let correctCount = 0;
         for (let i = 0; i < rawArr.length; i += 2) {
           const field = rawArr[i]!;
           const val = Number(rawArr[i + 1] ?? 0);
           if (field === '_sel') {
             totalSelections = val;
+          } else if (field === '_cor') {
+            correctCount = val;
           } else if (val > 0 || counts[field] !== undefined) {
             counts[field] = val;
           }
         }
-        const agg: MultipleChoiceAggregate = {
-          type: 'multiple_choice',
-          slideId: m.slide.id,
-          counts,
-          totalSelections,
-          respondents,
-          updatedAt: now,
-        };
-        out[m.slide.id] = agg;
-      } else {
+        if (slide.type === 'select_answer') {
+          out[slide.id] = {
+            type: 'select_answer',
+            slideId: slide.id,
+            counts,
+            totalSelections,
+            correctCount,
+            respondents,
+            updatedAt: now,
+          };
+        } else {
+          const agg: MultipleChoiceAggregate = {
+            type: 'multiple_choice',
+            slideId: slide.id,
+            counts,
+            totalSelections,
+            respondents,
+            updatedAt: now,
+          };
+          out[slide.id] = agg;
+        }
+      } else if (m.kind === 'wc') {
         const zsetArr = (results[m.startIdx] as string[] | null) ?? [];
         const distinctWords = Number(results[m.startIdx + 1] ?? 0);
         const respondents = Number(results[m.startIdx + 2] ?? 0);
@@ -1333,18 +1862,56 @@ export class UpstashRedisStore implements DataStore {
           });
           wcTextCmds.push(['HMGET', this.kWcText(deckId, sessionId, m.slide.id), ...keys]);
         }
+      } else {
+        const ids = (results[m.startIdx] as string[] | null) ?? [];
+        if (ids.length > 0) {
+          recRequests.push({ slide: m.slide, resultIdx: recCmds.length });
+          recCmds.push(['HMGET', this.kSub(deckId, sessionId), ...ids]);
+        } else {
+          if (m.slide.type === 'open_ended') {
+            out[m.slide.id] = buildOpenEndedAggregate(m.slide.id, []);
+          } else if (m.slide.type === 'qa') {
+            out[m.slide.id] = buildQaAggregate(m.slide.id, []);
+          } else if (m.slide.type === 'pin_on_image') {
+            out[m.slide.id] = buildPinOnImageAggregate(m.slide, []);
+          } else if (m.slide.type === 'type_answer') {
+            out[m.slide.id] = buildTypeAnswerAggregate(m.slide, []);
+          }
+        }
       }
     }
 
-    if (wcTextCmds.length > 0) {
-      const textRes = await this.pipeline(wcTextCmds);
+    if (wcTextCmds.length > 0 || recCmds.length > 0) {
+      const combined = await this.pipeline([...wcTextCmds, ...recCmds]);
       for (const req of wcTextRequests) {
         const agg = out[req.slideId] as WordCloudAggregate;
-        const texts = (textRes[req.resultIdx] as Array<string | null> | null) ?? [];
+        const texts = (combined[req.resultIdx] as Array<string | null> | null) ?? [];
         agg.top = agg.top.map((item, idx) => ({
           ...item,
           text: texts[idx] || item.text,
         }));
+      }
+      for (const req of recRequests) {
+        const raws =
+          (combined[wcTextCmds.length + req.resultIdx] as Array<string | null> | null) ?? [];
+        const records: SubmissionRecord[] = [];
+        for (const r of raws) {
+          if (!r) continue;
+          try {
+            records.push(JSON.parse(r) as SubmissionRecord);
+          } catch {
+            // Ignore
+          }
+        }
+        if (req.slide.type === 'open_ended') {
+          out[req.slide.id] = buildOpenEndedAggregate(req.slide.id, records);
+        } else if (req.slide.type === 'qa') {
+          out[req.slide.id] = buildQaAggregate(req.slide.id, records);
+        } else if (req.slide.type === 'pin_on_image') {
+          out[req.slide.id] = buildPinOnImageAggregate(req.slide, records);
+        } else if (req.slide.type === 'type_answer') {
+          out[req.slide.id] = buildTypeAnswerAggregate(req.slide, records);
+        }
       }
     }
 
@@ -1409,10 +1976,18 @@ export class UpstashRedisStore implements DataStore {
           ansMatch = (rec.words ?? []).some(
             (w) => w.text.toLowerCase().includes(searchLower) || w.key.includes(searchNorm),
           );
+        } else if (
+          rec.slideType === 'open_ended' ||
+          rec.slideType === 'qa' ||
+          rec.slideType === 'type_answer'
+        ) {
+          ansMatch =
+            (rec.text ?? '').toLowerCase().includes(searchLower) ||
+            wordKey(rec.text ?? '').includes(searchNorm);
         } else {
           const slide = slidesById.get(rec.slideId);
           const optMap =
-            slide?.type === 'multiple_choice'
+            slide?.type === 'multiple_choice' || slide?.type === 'select_answer'
               ? new Map(slide.options.map((o) => [o.id, o.label]))
               : new Map<string, string>();
           ansMatch = (rec.choiceIds ?? []).some((cid) =>

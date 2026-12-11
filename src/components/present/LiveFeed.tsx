@@ -10,7 +10,11 @@ interface LiveFeedProps {
 }
 
 function resolveItemAccent(item: FeedItem, activeSlide: Slide | null, theme: ThemeId): string {
-  if (activeSlide && activeSlide.type === 'multiple_choice' && activeSlide.id === item.slideId) {
+  if (
+    activeSlide &&
+    (activeSlide.type === 'multiple_choice' || activeSlide.type === 'select_answer') &&
+    activeSlide.id === item.slideId
+  ) {
     const firstPart = item.answer.split(' · ')[0]?.trim();
     const idx = activeSlide.options.findIndex((o) => o.label === firstPart);
     if (idx >= 0) {

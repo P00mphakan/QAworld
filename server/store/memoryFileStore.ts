@@ -14,15 +14,22 @@ import type {
   OptionId,
   Participant,
   ParticipantId,
+  PinPoint,
   ProjectLogEntry,
+  QaAggregate,
+  QaSlide,
+  QaUpvoteResponse,
   RoomCode,
   SessionId,
   Slide,
   SlideAggregate,
   SlideId,
+  SlideType,
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  TypeAnswerAggregate,
+  TypeAnswerSlide,
   UserAccount,
   UserId,
   WordCloudAggregate,
@@ -30,7 +37,13 @@ import type {
   WordEntry,
 } from '../../shared/types.js';
 import { AppError } from '../errors.js';
-import { computeSubmissionScore } from './scoring.js';
+import {
+  buildOpenEndedAggregate,
+  buildPinOnImageAggregate,
+  buildQaAggregate,
+  buildTypeAnswerAggregate,
+} from './aggregates.js';
+import { computeQuizPoints, computeSubmissionScore, isTypeAnswerMatch } from './scoring.js';
 import type {
   DataStore,
   SessionStats,
@@ -78,6 +91,7 @@ interface SessionRuntime {
   submissionOrder: SubmissionId[]; // oldest -> newest
   mc: Map<SlideId, McState>;
   wc: Map<SlideId, WcState>;
+  qaUpvoters: Map<SubmissionId, Set<ParticipantId>>;
   feed: FeedItem[]; // newest first, capped at LIMITS.feedBufferMax
 }
 
@@ -91,17 +105,22 @@ type NdjsonEvent =
       pid: string;
       pname: string;
       sid: string;
-      st: 'multiple_choice' | 'wordcloud';
+      st: SlideType;
       cid: string;
       ch?: string[];
       w?: [string, string][];
+      txt?: string;
+      pins?: PinPoint[];
       sup?: string;
       rms?: number;
       ic?: boolean;
       pts?: number;
     }
   | { k: 'del'; t: number; id: string }
-  | { k: 'reset'; t: number; sid: string };
+  | { k: 'reset'; t: number; sid: string }
+  | { k: 'qa_up'; t: number; id: string; pid: string }
+  | { k: 'qa_ans'; t: number; id: string; ans: boolean }
+  | { k: 'ta_app'; t: number; sid: string; txt: string };
 
 function createSessionRuntime(): SessionRuntime {
   return {
@@ -110,6 +129,7 @@ function createSessionRuntime(): SessionRuntime {
     submissionOrder: [],
     mc: new Map(),
     wc: new Map(),
+    qaUpvoters: new Map(),
     feed: [],
   };
 }
@@ -353,9 +373,55 @@ export class MemoryFileStore implements DataStore {
       this.applyResetInMemory(rt, ev.sid);
       return;
     }
+    if (ev.k === 'qa_up') {
+      const rec = rt.submissions.get(ev.id);
+      if (rec && !rec.deleted && rec.slideType === 'qa') {
+        let voters = rt.qaUpvoters.get(ev.id);
+        if (!voters) {
+          voters = new Set();
+          rt.qaUpvoters.set(ev.id, voters);
+        }
+        if (voters.has(ev.pid)) voters.delete(ev.pid);
+        else voters.add(ev.pid);
+        rec.upvotes = voters.size;
+      }
+      return;
+    }
+    if (ev.k === 'qa_ans') {
+      const rec = rt.submissions.get(ev.id);
+      if (rec && !rec.deleted && rec.slideType === 'qa') {
+        rec.answered = ev.ans;
+      }
+      return;
+    }
+    if (ev.k === 'ta_app') {
+      const slide = slidesById.get(ev.sid);
+      if (slide?.type === 'type_answer') {
+        const tempSlide: TypeAnswerSlide = {
+          ...slide,
+          settings: {
+            ...slide.settings,
+            acceptedAnswers: [...slide.settings.acceptedAnswers, ev.txt],
+          },
+        };
+        for (const rec of rt.submissions.values()) {
+          if (rec.deleted || rec.slideId !== ev.sid || rec.slideType !== 'type_answer') continue;
+          if (!rec.isCorrect && rec.text && isTypeAnswerMatch(tempSlide, rec.text)) {
+            rec.isCorrect = true;
+            rec.points = computeQuizPoints({
+              isCorrect: true,
+              fasterGetsMorePoints: tempSlide.settings.fasterGetsMorePoints,
+              timerSeconds: tempSlide.settings.timerSeconds,
+              responseMs: rec.responseMs,
+            });
+          }
+        }
+      }
+      return;
+    }
     if (ev.k === 'sub') {
       const pName = ev.pname || rt.participants.get(ev.pid)?.name || 'Anonymous';
-      if (ev.st === 'multiple_choice' && ev.ch) {
+      if ((ev.st === 'multiple_choice' || ev.st === 'select_answer') && ev.ch) {
         const mc = getOrCreateMc(rt, ev.sid);
         const prev = mc.current.get(ev.pid);
         if (prev) {
@@ -377,7 +443,7 @@ export class MemoryFileStore implements DataStore {
           deckId,
           sessionId,
           slideId: ev.sid,
-          slideType: 'multiple_choice',
+          slideType: ev.st,
           participantId: ev.pid,
           participantName: pName,
           clientSubmissionId: ev.cid,
@@ -393,7 +459,7 @@ export class MemoryFileStore implements DataStore {
 
         const slide = slidesById.get(ev.sid);
         const labelMap =
-          slide?.type === 'multiple_choice'
+          slide?.type === 'multiple_choice' || slide?.type === 'select_answer'
             ? new Map(slide.options.map((o) => [o.id, o.label]))
             : new Map<string, string>();
         this.pushFeedItem(rt, {
@@ -457,6 +523,66 @@ export class MemoryFileStore implements DataStore {
           participantId: ev.pid,
           name: pName,
           answer: words.map((w) => w.text).join(', '),
+          ts: ev.t,
+        });
+      } else if (
+        (ev.st === 'open_ended' || ev.st === 'qa' || ev.st === 'type_answer') &&
+        ev.txt !== undefined
+      ) {
+        const record: SubmissionRecord = {
+          id: ev.id,
+          deckId,
+          sessionId,
+          slideId: ev.sid,
+          slideType: ev.st,
+          participantId: ev.pid,
+          participantName: pName,
+          clientSubmissionId: ev.cid,
+          submittedAt: ev.t,
+          text: ev.txt,
+          ...(ev.st === 'qa' ? { upvotes: 0, answered: false } : {}),
+          ...(ev.rms !== undefined ? { responseMs: ev.rms } : {}),
+          ...(ev.ic !== undefined ? { isCorrect: ev.ic } : {}),
+          ...(ev.pts !== undefined ? { points: ev.pts } : {}),
+        };
+        if (ev.st === 'qa') rt.qaUpvoters.set(record.id, new Set());
+        rt.submissions.set(record.id, record);
+        rt.submissionOrder.push(record.id);
+        this.pushFeedItem(rt, {
+          submissionId: record.id,
+          slideId: ev.sid,
+          participantId: ev.pid,
+          name: pName,
+          answer: ev.txt,
+          ts: ev.t,
+        });
+      } else if (ev.st === 'pin_on_image' && ev.pins) {
+        if (ev.sup) {
+          const prev = rt.submissions.get(ev.sup);
+          if (prev) prev.replaced = true;
+        }
+        const record: SubmissionRecord = {
+          id: ev.id,
+          deckId,
+          sessionId,
+          slideId: ev.sid,
+          slideType: 'pin_on_image',
+          participantId: ev.pid,
+          participantName: pName,
+          clientSubmissionId: ev.cid,
+          submittedAt: ev.t,
+          pins: ev.pins,
+          ...(ev.sup ? { supersedes: ev.sup } : {}),
+          ...(ev.rms !== undefined ? { responseMs: ev.rms } : {}),
+        };
+        rt.submissions.set(record.id, record);
+        rt.submissionOrder.push(record.id);
+        this.pushFeedItem(rt, {
+          submissionId: record.id,
+          slideId: ev.sid,
+          participantId: ev.pid,
+          name: pName,
+          answer: ev.pins.map((p) => `(${p.x.toFixed(0)}%, ${p.y.toFixed(0)}%)`).join(', '),
           ts: ev.t,
         });
       }
@@ -955,15 +1081,53 @@ export class MemoryFileStore implements DataStore {
       };
     }
 
-    const wc = rt.wc.get(slide.id);
-    const pp = wc?.perParticipant.get(pid);
-    const maxAllowed = slide.settings.allowMultipleSubmissions
-      ? slide.settings.maxSubmissionsPerParticipant
-      : 1;
-    const submitted = pp?.submissions ?? 0;
+    if (slide.type === 'select_answer') {
+      const mc = rt.mc.get(slide.id);
+      const cur = mc?.current.get(pid);
+      if (!cur) return { submitted: 0, remaining: 1 };
+      return { submitted: 1, remaining: 0, choiceIds: [...cur.choiceIds] };
+    }
+
+    if (slide.type === 'wordcloud') {
+      const wc = rt.wc.get(slide.id);
+      const pp = wc?.perParticipant.get(pid);
+      const maxAllowed = slide.settings.allowMultipleSubmissions
+        ? slide.settings.maxSubmissionsPerParticipant
+        : 1;
+      const submitted = pp?.submissions ?? 0;
+      return {
+        submitted,
+        remaining: Math.max(0, maxAllowed - submitted),
+      };
+    }
+
+    let submitted = 0;
+    for (const rec of rt.submissions.values()) {
+      if (!rec.deleted && !rec.replaced && rec.slideId === slide.id && rec.participantId === pid) {
+        submitted += 1;
+      }
+    }
+    if (slide.type === 'open_ended') {
+      const maxAllowed = slide.settings.allowMultipleSubmissions
+        ? slide.settings.maxSubmissionsPerParticipant
+        : 1;
+      return { submitted, remaining: Math.max(0, maxAllowed - submitted) };
+    }
+    if (slide.type === 'qa') {
+      const maxAllowed = slide.settings.allowMultipleQuestions
+        ? slide.settings.maxQuestionsPerParticipant
+        : 1;
+      return { submitted, remaining: Math.max(0, maxAllowed - submitted) };
+    }
+    if (slide.type === 'pin_on_image') {
+      return {
+        submitted: submitted > 0 ? 1 : 0,
+        remaining: slide.settings.allowChangeAnswer || submitted === 0 ? 1 : 0,
+      };
+    }
     return {
-      submitted,
-      remaining: Math.max(0, maxAllowed - submitted),
+      submitted: submitted > 0 ? 1 : 0,
+      remaining: submitted > 0 ? 0 : 1,
     };
   }
 
@@ -1013,14 +1177,17 @@ export class MemoryFileStore implements DataStore {
       slideActivatedAt: input.slideActivatedAt,
       explicitResponseMs: input.responseMs,
       choiceIds: input.choiceIds,
+      text: input.text,
     });
 
-    if (input.slide.type === 'multiple_choice') {
+    if (input.slide.type === 'multiple_choice' || input.slide.type === 'select_answer') {
       const choiceIds = input.choiceIds ?? [];
       const mc = getOrCreateMc(rt, input.slide.id);
       const prev = mc.current.get(input.participantId);
+      const allowChange =
+        input.slide.type === 'multiple_choice' && input.slide.settings.allowChangeAnswer;
 
-      if (prev && !input.slide.settings.allowChangeAnswer) {
+      if (prev && !allowChange) {
         throw new AppError('ALREADY_ANSWERED', 'You have already answered this question');
       }
 
@@ -1046,7 +1213,7 @@ export class MemoryFileStore implements DataStore {
         deckId: input.deckId,
         sessionId: input.sessionId,
         slideId: input.slide.id,
-        slideType: 'multiple_choice',
+        slideType: input.slide.type,
         participantId: input.participantId,
         participantName: effectiveName,
         clientSubmissionId: input.clientSubmissionId,
@@ -1077,7 +1244,7 @@ export class MemoryFileStore implements DataStore {
         pid: input.participantId,
         pname: effectiveName,
         sid: input.slide.id,
-        st: 'multiple_choice',
+        st: input.slide.type,
         cid: input.clientSubmissionId,
         ch: choiceIds,
         ...(supersedes ? { sup: supersedes } : {}),
@@ -1092,8 +1259,184 @@ export class MemoryFileStore implements DataStore {
         ok: true,
         submissionId,
         accepted: choiceIds.map((id) => labelMap.get(id) ?? id),
-        remaining: input.slide.settings.allowChangeAnswer ? 1 : 0,
+        remaining: allowChange ? 1 : 0,
         choiceIds: [...choiceIds],
+        ...(input.slide.type === 'select_answer' && score.isCorrect !== undefined
+          ? { isCorrect: score.isCorrect, points: score.points ?? 0 }
+          : {}),
+      };
+      this.recordIdempotency(participant, input.clientSubmissionId, response);
+      return { idempotentReplay: false, response, record };
+    }
+
+    if (
+      input.slide.type === 'open_ended' ||
+      input.slide.type === 'qa' ||
+      input.slide.type === 'type_answer'
+    ) {
+      const text = input.text ?? '';
+      let existingCount = 0;
+      for (const rec of rt.submissions.values()) {
+        if (
+          !rec.deleted &&
+          !rec.replaced &&
+          rec.slideId === input.slide.id &&
+          rec.participantId === input.participantId
+        ) {
+          existingCount += 1;
+        }
+      }
+
+      const maxAllowed =
+        input.slide.type === 'open_ended'
+          ? input.slide.settings.allowMultipleSubmissions
+            ? input.slide.settings.maxSubmissionsPerParticipant
+            : 1
+          : input.slide.type === 'qa'
+            ? input.slide.settings.allowMultipleQuestions
+              ? input.slide.settings.maxQuestionsPerParticipant
+              : 1
+            : 1;
+
+      if (existingCount >= maxAllowed) {
+        if (maxAllowed === 1) {
+          throw new AppError('ALREADY_ANSWERED', 'You have already submitted an answer');
+        }
+        throw new AppError('SUBMISSION_LIMIT_REACHED', 'Submission limit reached for this question');
+      }
+
+      const record: SubmissionRecord = {
+        id: submissionId,
+        deckId: input.deckId,
+        sessionId: input.sessionId,
+        slideId: input.slide.id,
+        slideType: input.slide.type,
+        participantId: input.participantId,
+        participantName: effectiveName,
+        clientSubmissionId: input.clientSubmissionId,
+        submittedAt: now,
+        text,
+        ...(input.slide.type === 'qa' ? { upvotes: 0, answered: false } : {}),
+        ...(score.responseMs !== undefined ? { responseMs: score.responseMs } : {}),
+        ...(score.isCorrect !== undefined ? { isCorrect: score.isCorrect } : {}),
+        ...(score.points !== undefined ? { points: score.points } : {}),
+      };
+      if (input.slide.type === 'qa') {
+        rt.qaUpvoters.set(submissionId, new Set());
+      }
+      rt.submissions.set(submissionId, record);
+      rt.submissionOrder.push(submissionId);
+
+      this.pushFeedItem(rt, {
+        submissionId,
+        slideId: input.slide.id,
+        participantId: input.participantId,
+        name: input.showNamesInFeed ? effectiveName : '',
+        answer: text,
+        ts: now,
+      });
+
+      this.enqueueNdjson(input.deckId, input.sessionId, {
+        k: 'sub',
+        t: now,
+        id: submissionId,
+        pid: input.participantId,
+        pname: effectiveName,
+        sid: input.slide.id,
+        st: input.slide.type,
+        cid: input.clientSubmissionId,
+        txt: text,
+        ...(score.responseMs !== undefined ? { rms: score.responseMs } : {}),
+        ...(score.isCorrect !== undefined ? { ic: score.isCorrect } : {}),
+        ...(score.points !== undefined ? { pts: score.points } : {}),
+      });
+
+      await this.bumpVersion(input.deckId);
+
+      const response: SubmitResponse = {
+        ok: true,
+        submissionId,
+        accepted: [text],
+        remaining: Math.max(0, maxAllowed - (existingCount + 1)),
+        ...(input.slide.type === 'type_answer' && score.isCorrect !== undefined
+          ? { isCorrect: score.isCorrect, points: score.points ?? 0 }
+          : {}),
+      };
+      this.recordIdempotency(participant, input.clientSubmissionId, response);
+      return { idempotentReplay: false, response, record };
+    }
+
+    if (input.slide.type === 'pin_on_image') {
+      const pins = input.pins ?? [];
+      let prevRec: SubmissionRecord | undefined;
+      for (const rec of rt.submissions.values()) {
+        if (
+          !rec.deleted &&
+          !rec.replaced &&
+          rec.slideId === input.slide.id &&
+          rec.participantId === input.participantId
+        ) {
+          prevRec = rec;
+        }
+      }
+      if (prevRec && !input.slide.settings.allowChangeAnswer) {
+        throw new AppError('ALREADY_ANSWERED', 'You have already placed your pin');
+      }
+      let supersedes: SubmissionId | undefined;
+      if (prevRec) {
+        prevRec.replaced = true;
+        supersedes = prevRec.id;
+      }
+
+      const record: SubmissionRecord = {
+        id: submissionId,
+        deckId: input.deckId,
+        sessionId: input.sessionId,
+        slideId: input.slide.id,
+        slideType: 'pin_on_image',
+        participantId: input.participantId,
+        participantName: effectiveName,
+        clientSubmissionId: input.clientSubmissionId,
+        submittedAt: now,
+        pins: pins.map((p) => ({ ...p })),
+        ...(supersedes ? { supersedes } : {}),
+        ...(score.responseMs !== undefined ? { responseMs: score.responseMs } : {}),
+      };
+      rt.submissions.set(submissionId, record);
+      rt.submissionOrder.push(submissionId);
+
+      const answerSummary = pins.map((p) => `(${p.x.toFixed(0)}%, ${p.y.toFixed(0)}%)`).join(', ');
+      this.pushFeedItem(rt, {
+        submissionId,
+        slideId: input.slide.id,
+        participantId: input.participantId,
+        name: input.showNamesInFeed ? effectiveName : '',
+        answer: answerSummary,
+        ts: now,
+      });
+
+      this.enqueueNdjson(input.deckId, input.sessionId, {
+        k: 'sub',
+        t: now,
+        id: submissionId,
+        pid: input.participantId,
+        pname: effectiveName,
+        sid: input.slide.id,
+        st: 'pin_on_image',
+        cid: input.clientSubmissionId,
+        pins: record.pins,
+        ...(supersedes ? { sup: supersedes } : {}),
+        ...(score.responseMs !== undefined ? { rms: score.responseMs } : {}),
+      });
+
+      await this.bumpVersion(input.deckId);
+
+      const response: SubmitResponse = {
+        ok: true,
+        submissionId,
+        accepted: [answerSummary],
+        remaining: input.slide.settings.allowChangeAnswer ? 1 : 0,
+        pins: record.pins,
       };
       this.recordIdempotency(participant, input.clientSubmissionId, response);
       return { idempotentReplay: false, response, record };
@@ -1228,7 +1571,7 @@ export class MemoryFileStore implements DataStore {
     if (!rec || rec.deleted) return null;
     rec.deleted = true;
 
-    if (rec.slideType === 'multiple_choice') {
+    if (rec.slideType === 'multiple_choice' || rec.slideType === 'select_answer') {
       const mc = rt.mc.get(rec.slideId);
       if (mc && !rec.replaced) {
         const cur = mc.current.get(rec.participantId);
@@ -1240,7 +1583,7 @@ export class MemoryFileStore implements DataStore {
           mc.current.delete(rec.participantId);
         }
       }
-    } else {
+    } else if (rec.slideType === 'wordcloud') {
       const wc = rt.wc.get(rec.slideId);
       if (wc && rec.words) {
         wc.totalEntries = Math.max(0, wc.totalEntries - rec.words.length);
@@ -1262,6 +1605,8 @@ export class MemoryFileStore implements DataStore {
           wc.perParticipant.delete(rec.participantId);
         }
       }
+    } else if (rec.slideType === 'qa') {
+      rt.qaUpvoters.delete(submissionId);
     }
 
     rt.feed = rt.feed.filter((item) => item.submissionId !== submissionId);
@@ -1313,9 +1658,112 @@ export class MemoryFileStore implements DataStore {
     return this.buildAggregate(rt, slide);
   }
 
+  async toggleQaUpvote(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId: SlideId,
+    submissionId: SubmissionId,
+    participantId: ParticipantId,
+  ): Promise<QaUpvoteResponse> {
+    await this.ensureInitialized();
+    const deck = this.decks.get(deckId);
+    const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
+    const rec = rt.submissions.get(submissionId);
+    if (!rec || rec.deleted || rec.slideId !== slideId || rec.slideType !== 'qa') {
+      throw new AppError('SUBMISSION_NOT_FOUND', 'Question not found');
+    }
+    let voters = rt.qaUpvoters.get(submissionId);
+    if (!voters) {
+      voters = new Set();
+      rt.qaUpvoters.set(submissionId, voters);
+    }
+    let upvoted: boolean;
+    if (voters.has(participantId)) {
+      voters.delete(participantId);
+      upvoted = false;
+    } else {
+      voters.add(participantId);
+      upvoted = true;
+    }
+    rec.upvotes = voters.size;
+    this.enqueueNdjson(deckId, sessionId, {
+      k: 'qa_up',
+      t: Date.now(),
+      id: submissionId,
+      pid: participantId,
+    });
+    await this.bumpVersion(deckId);
+    return { ok: true, submissionId, upvotes: rec.upvotes, upvoted };
+  }
+
+  async setQaAnswered(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: QaSlide,
+    submissionId: SubmissionId,
+    answered: boolean,
+  ): Promise<QaAggregate> {
+    await this.ensureInitialized();
+    const deck = this.decks.get(deckId);
+    const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
+    const rec = rt.submissions.get(submissionId);
+    if (!rec || rec.deleted || rec.slideId !== slide.id || rec.slideType !== 'qa') {
+      throw new AppError('SUBMISSION_NOT_FOUND', 'Question not found');
+    }
+    rec.answered = answered;
+    this.enqueueNdjson(deckId, sessionId, {
+      k: 'qa_ans',
+      t: Date.now(),
+      id: submissionId,
+      ans: answered,
+    });
+    await this.bumpVersion(deckId);
+    return buildQaAggregate(slide.id, rt.submissions.values());
+  }
+
+  async approveTypeAnswer(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: TypeAnswerSlide,
+    answerText: string,
+  ): Promise<TypeAnswerAggregate> {
+    await this.ensureInitialized();
+    const deck = this.decks.get(deckId);
+    const rt = await this.getOrReplaySession(deckId, sessionId, deck?.slides);
+    const augmentedSlide: TypeAnswerSlide = {
+      ...slide,
+      settings: {
+        ...slide.settings,
+        acceptedAnswers: slide.settings.acceptedAnswers.includes(answerText)
+          ? slide.settings.acceptedAnswers
+          : [...slide.settings.acceptedAnswers, answerText],
+      },
+    };
+    for (const rec of rt.submissions.values()) {
+      if (rec.deleted || rec.slideId !== slide.id || rec.slideType !== 'type_answer') continue;
+      if (!rec.isCorrect && rec.text && isTypeAnswerMatch(augmentedSlide, rec.text)) {
+        rec.isCorrect = true;
+        rec.points = computeQuizPoints({
+          isCorrect: true,
+          fasterGetsMorePoints: augmentedSlide.settings.fasterGetsMorePoints,
+          timerSeconds: augmentedSlide.settings.timerSeconds,
+          responseMs: rec.responseMs,
+        });
+      }
+    }
+    this.enqueueNdjson(deckId, sessionId, {
+      k: 'ta_app',
+      t: Date.now(),
+      sid: slide.id,
+      txt: answerText,
+    });
+    await this.bumpVersion(deckId);
+    return buildTypeAnswerAggregate(augmentedSlide, rt.submissions.values());
+  }
+
   private buildAggregate(rt: SessionRuntime, slide: Slide): SlideAggregate {
     const now = Date.now();
-    if (slide.type === 'multiple_choice') {
+    if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
       const mc = rt.mc.get(slide.id);
       const counts: Record<OptionId, number> = {};
       for (const opt of slide.options) {
@@ -1328,6 +1776,24 @@ export class MemoryFileStore implements DataStore {
           }
         }
       }
+      if (slide.type === 'select_answer') {
+        let correctCount = 0;
+        if (mc) {
+          for (const cur of mc.current.values()) {
+            const rec = rt.submissions.get(cur.submissionId);
+            if (rec?.isCorrect) correctCount += 1;
+          }
+        }
+        return {
+          type: 'select_answer',
+          slideId: slide.id,
+          counts,
+          totalSelections: mc?.totalSelections ?? 0,
+          correctCount,
+          respondents: mc?.current.size ?? 0,
+          updatedAt: now,
+        };
+      }
       const agg: MultipleChoiceAggregate = {
         type: 'multiple_choice',
         slideId: slide.id,
@@ -1337,6 +1803,19 @@ export class MemoryFileStore implements DataStore {
         updatedAt: now,
       };
       return agg;
+    }
+
+    if (slide.type === 'open_ended') {
+      return buildOpenEndedAggregate(slide.id, rt.submissions.values());
+    }
+    if (slide.type === 'qa') {
+      return buildQaAggregate(slide.id, rt.submissions.values());
+    }
+    if (slide.type === 'pin_on_image') {
+      return buildPinOnImageAggregate(slide, rt.submissions.values());
+    }
+    if (slide.type === 'type_answer') {
+      return buildTypeAnswerAggregate(slide, rt.submissions.values());
     }
 
     const wc = rt.wc.get(slide.id);
@@ -1416,10 +1895,18 @@ export class MemoryFileStore implements DataStore {
           ansMatch = (rec.words ?? []).some(
             (w) => w.text.toLowerCase().includes(searchLower) || w.key.includes(searchNorm),
           );
+        } else if (
+          rec.slideType === 'open_ended' ||
+          rec.slideType === 'qa' ||
+          rec.slideType === 'type_answer'
+        ) {
+          ansMatch =
+            (rec.text ?? '').toLowerCase().includes(searchLower) ||
+            wordKey(rec.text ?? '').includes(searchNorm);
         } else {
           const slide = slidesById.get(rec.slideId);
           const optMap =
-            slide?.type === 'multiple_choice'
+            slide?.type === 'multiple_choice' || slide?.type === 'select_answer'
               ? new Map(slide.options.map((o) => [o.id, o.label]))
               : new Map<string, string>();
           ansMatch = (rec.choiceIds ?? []).some((cid) => {

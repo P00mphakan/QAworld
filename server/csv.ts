@@ -53,6 +53,29 @@ function getLocalTimeFormatter(): Intl.DateTimeFormat {
   }
 }
 
+function formatSubmissionAnswer(sub: SubmissionRecord, slide: Slide | undefined): string {
+  if (sub.slideType === 'multiple_choice' || sub.slideType === 'select_answer') {
+    const optionLabelById = new Map<string, string>();
+    if (slide?.type === 'multiple_choice' || slide?.type === 'select_answer') {
+      for (const opt of slide.options) {
+        optionLabelById.set(opt.id, opt.label);
+      }
+    }
+    return (sub.choiceIds ?? [])
+      .map((id) => optionLabelById.get(id) ?? id)
+      .join(' | ');
+  }
+  if (sub.slideType === 'wordcloud') {
+    return (sub.words ?? []).map((w) => w.text).join(', ');
+  }
+  if (sub.slideType === 'pin_on_image') {
+    return (sub.pins ?? [])
+      .map((pt) => `(${pt.x.toFixed(1)}%, ${pt.y.toFixed(1)}%)`)
+      .join(' | ');
+  }
+  return sub.text ?? '';
+}
+
 function pushLeaderboardSection(
   lines: string[],
   deck: Deck,
@@ -139,7 +162,10 @@ function pushQuestionsSection(
     const slide = slidesById.get(q.slideId);
     const pctCorrectStr = q.correctRatePct !== null ? `${q.correctRatePct}%` : '';
 
-    if (q.aggregate.type === 'multiple_choice' && slide?.type === 'multiple_choice') {
+    if (
+      (q.aggregate.type === 'multiple_choice' || q.aggregate.type === 'select_answer') &&
+      (slide?.type === 'multiple_choice' || slide?.type === 'select_answer')
+    ) {
       const respondents = q.aggregate.respondents;
       const seenIds = new Set<string>();
       for (const opt of slide.options) {
@@ -213,6 +239,76 @@ function pushQuestionsSection(
           );
         }
       }
+    } else if (q.aggregate.type === 'type_answer') {
+      for (const item of q.aggregate.topAnswers) {
+        const pct =
+          q.aggregate.respondents > 0
+            ? `${((item.count / q.aggregate.respondents) * 100).toFixed(1)}%`
+            : '0.0%';
+        lines.push(
+          csvRow([
+            { value: q.index + 1, guard: false },
+            { value: q.type, guard: false },
+            { value: q.question },
+            { value: q.respondentCount, guard: false },
+            { value: q.totalParticipants, guard: false },
+            { value: pctCorrectStr, guard: false },
+            { value: item.text },
+            { value: item.isCorrect ? 'Yes' : 'No', guard: false },
+            { value: item.count, guard: false },
+            { value: pct, guard: false },
+          ]),
+        );
+      }
+    } else if (q.aggregate.type === 'open_ended') {
+      for (const item of q.aggregate.items) {
+        lines.push(
+          csvRow([
+            { value: q.index + 1, guard: false },
+            { value: q.type, guard: false },
+            { value: q.question },
+            { value: q.respondentCount, guard: false },
+            { value: q.totalParticipants, guard: false },
+            { value: '', guard: false },
+            { value: `${item.participantName}: ${item.text}` },
+            { value: '', guard: false },
+            { value: 1, guard: false },
+            { value: '', guard: false },
+          ]),
+        );
+      }
+    } else if (q.aggregate.type === 'qa') {
+      for (const item of q.aggregate.items) {
+        lines.push(
+          csvRow([
+            { value: q.index + 1, guard: false },
+            { value: q.type, guard: false },
+            { value: q.question },
+            { value: q.respondentCount, guard: false },
+            { value: q.totalParticipants, guard: false },
+            { value: '', guard: false },
+            { value: `${item.participantName}: ${item.text}` },
+            { value: item.answered ? 'Answered' : 'Open', guard: false },
+            { value: item.upvotes, guard: false },
+            { value: '', guard: false },
+          ]),
+        );
+      }
+    } else if (q.aggregate.type === 'pin_on_image') {
+      lines.push(
+        csvRow([
+          { value: q.index + 1, guard: false },
+          { value: q.type, guard: false },
+          { value: q.question },
+          { value: q.respondentCount, guard: false },
+          { value: q.totalParticipants, guard: false },
+          { value: '', guard: false },
+          { value: `Total Pins: ${q.aggregate.totalPins} (In Target Zone: ${q.aggregate.inZoneCount})`, guard: false },
+          { value: '', guard: false },
+          { value: q.aggregate.totalPins, guard: false },
+          { value: '', guard: false },
+        ]),
+      );
     }
   }
 }
@@ -257,21 +353,7 @@ function pushDetailedSubmissionsSection(
     const localStr = localFmt.format(dt);
     const correctStr =
       sub.isCorrect === true ? 'Yes' : sub.isCorrect === false ? 'No' : '';
-
-    let answer = '';
-    if (sub.slideType === 'multiple_choice') {
-      const optionLabelById = new Map<string, string>();
-      if (slideInfo?.slide.type === 'multiple_choice') {
-        for (const opt of slideInfo.slide.options) {
-          optionLabelById.set(opt.id, opt.label);
-        }
-      }
-      answer = (sub.choiceIds ?? [])
-        .map((id) => optionLabelById.get(id) ?? id)
-        .join(' | ');
-    } else {
-      answer = (sub.words ?? []).map((w) => w.text).join(', ');
-    }
+    const answer = formatSubmissionAnswer(sub, slideInfo?.slide);
 
     lines.push(
       csvRow([
@@ -316,7 +398,7 @@ export function buildExportCsv(params: {
   deck.slides.forEach((s, idx) => slideIndexById.set(s.id, { no: idx + 1, slide: s }));
 
   if (kind === 'full_report' && summary) {
-    lines.push(csvRow([{ value: `DENT QA LIVE Report: ${deck.title}` }]));
+    lines.push(csvRow([{ value: `DEN TLIVE Report: ${deck.title}` }]));
     lines.push(
       csvRow([
         { value: `Session: ${sessionLabel}` },
@@ -356,13 +438,15 @@ export function buildExportCsv(params: {
     for (const slide of slidesToExport) {
       const no = slideIndexById.get(slide.id)?.no ?? 0;
       const agg = aggregates[slide.id];
-      if (slide.type === 'multiple_choice') {
-        const mcAgg = agg?.type === 'multiple_choice' ? agg : null;
-        const respondents = mcAgg?.respondents ?? 0;
+      if (
+        (slide.type === 'multiple_choice' || slide.type === 'select_answer') &&
+        (agg?.type === 'multiple_choice' || agg?.type === 'select_answer')
+      ) {
+        const respondents = agg.respondents;
         const seenOptionIds = new Set<string>();
         for (const opt of slide.options) {
           seenOptionIds.add(opt.id);
-          const count = mcAgg?.counts[opt.id] ?? 0;
+          const count = agg.counts[opt.id] ?? 0;
           const pct = respondents > 0 ? `${((count / respondents) * 100).toFixed(1)}%` : '0.0%';
           lines.push(
             csvRow([
@@ -375,26 +459,22 @@ export function buildExportCsv(params: {
             ]),
           );
         }
-        if (mcAgg) {
-          for (const [optId, count] of Object.entries(mcAgg.counts)) {
-            if (seenOptionIds.has(optId) || count <= 0) continue;
-            const pct = respondents > 0 ? `${((count / respondents) * 100).toFixed(1)}%` : '0.0%';
-            lines.push(
-              csvRow([
-                { value: no, guard: false },
-                { value: slide.question },
-                { value: slide.type, guard: false },
-                { value: `(removed: ${optId})` },
-                { value: count, guard: false },
-                { value: pct, guard: false },
-              ]),
-            );
-          }
+        for (const [optId, count] of Object.entries(agg.counts)) {
+          if (seenOptionIds.has(optId) || count <= 0) continue;
+          const pct = respondents > 0 ? `${((count / respondents) * 100).toFixed(1)}%` : '0.0%';
+          lines.push(
+            csvRow([
+              { value: no, guard: false },
+              { value: slide.question },
+              { value: slide.type, guard: false },
+              { value: `(removed: ${optId})` },
+              { value: count, guard: false },
+              { value: pct, guard: false },
+            ]),
+          );
         }
-      } else {
-        const wcAgg = agg?.type === 'wordcloud' ? agg : null;
-        const top = wcAgg?.top ?? [];
-        for (const w of top) {
+      } else if (agg?.type === 'wordcloud') {
+        for (const w of agg.top) {
           lines.push(
             csvRow([
               { value: no, guard: false },
@@ -402,6 +482,45 @@ export function buildExportCsv(params: {
               { value: slide.type, guard: false },
               { value: w.text },
               { value: w.count, guard: false },
+              { value: '', guard: false },
+            ]),
+          );
+        }
+      } else if (agg?.type === 'type_answer') {
+        for (const item of agg.topAnswers) {
+          lines.push(
+            csvRow([
+              { value: no, guard: false },
+              { value: slide.question },
+              { value: slide.type, guard: false },
+              { value: item.text },
+              { value: item.count, guard: false },
+              { value: '', guard: false },
+            ]),
+          );
+        }
+      } else if (agg?.type === 'open_ended') {
+        for (const item of agg.items) {
+          lines.push(
+            csvRow([
+              { value: no, guard: false },
+              { value: slide.question },
+              { value: slide.type, guard: false },
+              { value: item.text },
+              { value: 1, guard: false },
+              { value: '', guard: false },
+            ]),
+          );
+        }
+      } else if (agg?.type === 'qa') {
+        for (const item of agg.items) {
+          lines.push(
+            csvRow([
+              { value: no, guard: false },
+              { value: slide.question },
+              { value: slide.type, guard: false },
+              { value: item.text },
+              { value: item.upvotes, guard: false },
               { value: '', guard: false },
             ]),
           );
@@ -445,35 +564,7 @@ export function buildExportCsv(params: {
       const correctStr =
         sub.isCorrect === true ? 'Yes' : sub.isCorrect === false ? 'No' : '';
 
-      if (sub.slideType === 'multiple_choice') {
-        const optionLabelById = new Map<string, string>();
-        if (slideInfo?.slide.type === 'multiple_choice') {
-          for (const opt of slideInfo.slide.options) {
-            optionLabelById.set(opt.id, opt.label);
-          }
-        }
-        const answer = (sub.choiceIds ?? [])
-          .map((id) => optionLabelById.get(id) ?? id)
-          .join(' | ');
-        lines.push(
-          csvRow([
-            { value: sessionLabel },
-            { value: slideNo, guard: false },
-            { value: question },
-            { value: sub.slideType, guard: false },
-            { value: sub.participantName },
-            { value: sub.participantId, guard: false },
-            { value: answer },
-            { value: '', guard: false },
-            { value: isoUtc, guard: false },
-            { value: localStr, guard: false },
-            { value: correctStr, guard: false },
-            { value: sub.responseMs ?? '', guard: false },
-            { value: sub.points ?? '', guard: false },
-            { value: status, guard: false },
-          ]),
-        );
-      } else {
+      if (sub.slideType === 'wordcloud') {
         for (const w of sub.words ?? []) {
           lines.push(
             csvRow([
@@ -494,6 +585,26 @@ export function buildExportCsv(params: {
             ]),
           );
         }
+      } else {
+        const answer = formatSubmissionAnswer(sub, slideInfo?.slide);
+        lines.push(
+          csvRow([
+            { value: sessionLabel },
+            { value: slideNo, guard: false },
+            { value: question },
+            { value: sub.slideType, guard: false },
+            { value: sub.participantName },
+            { value: sub.participantId, guard: false },
+            { value: answer },
+            { value: '', guard: false },
+            { value: isoUtc, guard: false },
+            { value: localStr, guard: false },
+            { value: correctStr, guard: false },
+            { value: sub.responseMs ?? '', guard: false },
+            { value: sub.points ?? '', guard: false },
+            { value: status, guard: false },
+          ]),
+        );
       }
     }
   }

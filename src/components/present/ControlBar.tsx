@@ -15,6 +15,10 @@ import {
   Keyboard,
   RotateCcw,
   Square,
+  Timer,
+  CheckCircle2,
+  Trophy,
+  Flame,
 } from 'lucide-react';
 import type { Slide, SlideId, ThemeId } from '../../../shared/types.js';
 
@@ -22,10 +26,12 @@ interface ControlBarProps {
   visible: boolean;
   slides: Slide[];
   activeSlideIndex: number;
+  activeSlide: Slide | null;
   votingLocked: boolean;
   resultsHidden: boolean;
   showQr: boolean;
   showFeed: boolean;
+  showPinHeatmap: boolean;
   isFullscreen: boolean;
   theme: ThemeId;
   shortcutsDisabled: boolean;
@@ -37,6 +43,9 @@ interface ControlBarProps {
   onToggleQr: () => void;
   onOpenFullscreenQr: () => void;
   onToggleFeed: () => void;
+  onTogglePinHeatmap: () => void;
+  onQuizAction: (action: 'start' | 'reveal' | 'reset_timer') => void;
+  onOpenLeaderboard: () => void;
   onToggleFullscreen: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onResetCurrentSlide: () => void;
@@ -51,10 +60,12 @@ export function ControlBar({
   visible,
   slides,
   activeSlideIndex,
+  activeSlide,
   votingLocked,
   resultsHidden,
   showQr,
   showFeed,
+  showPinHeatmap,
   isFullscreen,
   theme,
   shortcutsDisabled,
@@ -66,6 +77,9 @@ export function ControlBar({
   onToggleQr,
   onOpenFullscreenQr,
   onToggleFeed,
+  onTogglePinHeatmap,
+  onQuizAction,
+  onOpenLeaderboard,
   onToggleFullscreen,
   onChangeTheme,
   onResetCurrentSlide,
@@ -82,12 +96,18 @@ export function ControlBar({
   const barBg = isDark ? 'bg-[#171A30]/92 text-[#F4F5FA] border-[#2A2E4A]' : 'bg-white/92 text-[var(--ml-ink)] border-[var(--ml-divider)]';
   const hoverBtn = isDark ? 'hover:bg-white/10' : 'hover:bg-[var(--ml-surface-hover)]';
 
+  const isQuiz = activeSlide?.type === 'select_answer' || activeSlide?.type === 'type_answer';
+  const isPinWithZone =
+    activeSlide?.type === 'pin_on_image' && Boolean(activeSlide.settings.targetZone);
+  const isPinSlide = activeSlide?.type === 'pin_on_image';
+  const hasQuizControls = isQuiz || isPinWithZone;
+
   return (
     <div
       onMouseEnter={onInteract}
       onFocus={onInteract}
       className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[var(--z-control-bar)] transition-all duration-200 ${
-        visible || slidePopoverOpen || moreOpen
+        visible || slidePopoverOpen || moreOpen || hasQuizControls
           ? 'opacity-100 translate-y-0'
           : 'opacity-0 translate-y-3 pointer-events-none'
       }`}
@@ -284,6 +304,58 @@ export function ControlBar({
         </button>
 
         <span className={`w-px h-5 mx-1 ${isDark ? 'bg-[#2A2E4A]' : 'bg-[var(--ml-divider)]'}`} aria-hidden="true" />
+
+        {isQuiz && (
+          <button
+            type="button"
+            onClick={() => onQuizAction('start')}
+            className="h-9 px-3 rounded-full bg-[var(--ml-primary)] hover:bg-[var(--ml-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Timer className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>เริ่มจับเวลา</span>
+          </button>
+        )}
+
+        {(isQuiz || isPinWithZone) && (
+          <button
+            type="button"
+            onClick={() => onQuizAction('reveal')}
+            className="h-9 px-3 rounded-full bg-[var(--ml-success-soft)] text-[var(--ml-success)] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>เฉลยคำตอบ</span>
+          </button>
+        )}
+
+        {isQuiz && (
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className={`h-9 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${hoverBtn}`}
+          >
+            <Trophy className="w-3.5 h-3.5 text-[#D97706]" aria-hidden="true" />
+            <span>ดู Leaderboard</span>
+          </button>
+        )}
+
+        {isPinSlide && (
+          <button
+            type="button"
+            onClick={onTogglePinHeatmap}
+            aria-pressed={showPinHeatmap}
+            title="แสดง Heatmap ความหนาแน่นของหมุด"
+            className={`h-9 px-2.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+              showPinHeatmap ? 'bg-[var(--ml-danger-soft)] text-[var(--ml-accent)]' : hoverBtn
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Heatmap</span>
+          </button>
+        )}
+
+        {(isQuiz || isPinSlide) && (
+          <span className={`w-px h-5 mx-1 ${isDark ? 'bg-[#2A2E4A]' : 'bg-[var(--ml-divider)]'}`} aria-hidden="true" />
+        )}
 
         <button
           type="button"

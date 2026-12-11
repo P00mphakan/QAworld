@@ -15,6 +15,13 @@ import type {
   DeckResultsSummaryResponse,
   MultipleChoiceAggregate,
   MultipleChoiceSlide,
+  OpenEndedAggregate,
+  PinOnImageAggregate,
+  QaAggregate,
+  SelectAnswerAggregate,
+  SelectAnswerSlide,
+  SlideType,
+  TypeAnswerAggregate,
   WordCloudAggregate,
 } from '../../../shared/types.js';
 import { api } from '../../lib/api.js';
@@ -30,6 +37,16 @@ interface ResultsViewProps {
 }
 
 type ResultsSubTab = 'highlight' | 'questions' | 'participants';
+
+const SLIDE_TYPE_LABEL: Record<SlideType, string> = {
+  wordcloud: 'Word Cloud',
+  multiple_choice: 'Multiple Choice',
+  open_ended: 'Open Ended',
+  qa: 'Q&A',
+  pin_on_image: 'Pin on Image',
+  select_answer: 'Select Answer',
+  type_answer: 'Type Answer',
+};
 
 function formatSpeed(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';
@@ -276,12 +293,26 @@ export function ResultsView({
             {data.questions.map((q) => {
               const slide = deck.slides.find((s) => s.id === q.slideId);
               const mcAgg =
-                q.aggregate.type === 'multiple_choice'
-                  ? (q.aggregate as MultipleChoiceAggregate)
+                q.aggregate.type === 'multiple_choice' || q.aggregate.type === 'select_answer'
+                  ? (q.aggregate as MultipleChoiceAggregate | SelectAnswerAggregate)
                   : null;
               const wcAgg =
                 q.aggregate.type === 'wordcloud'
                   ? (q.aggregate as WordCloudAggregate)
+                  : null;
+              const oeAgg =
+                q.aggregate.type === 'open_ended'
+                  ? (q.aggregate as OpenEndedAggregate)
+                  : null;
+              const qaAgg =
+                q.aggregate.type === 'qa' ? (q.aggregate as QaAggregate) : null;
+              const pinAgg =
+                q.aggregate.type === 'pin_on_image'
+                  ? (q.aggregate as PinOnImageAggregate)
+                  : null;
+              const taAgg =
+                q.aggregate.type === 'type_answer'
+                  ? (q.aggregate as TypeAnswerAggregate)
                   : null;
 
               return (
@@ -293,8 +324,7 @@ export function ResultsView({
                     <div className="space-y-1 flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="px-2 py-0.5 rounded-full bg-[var(--ml-workspace)] font-semibold text-[var(--ml-ink-2)]">
-                          คำถาม {q.index + 1} ·{' '}
-                          {q.type === 'wordcloud' ? 'Word Cloud' : 'Multiple Choice'}
+                          คำถาม {q.index + 1} · {SLIDE_TYPE_LABEL[q.type]}
                         </span>
                         <span className="text-[var(--ml-muted)] tabular-nums">
                           ผู้ตอบ {formatCount(q.respondentCount)} / {formatCount(q.totalParticipants)} คน
@@ -320,9 +350,11 @@ export function ResultsView({
                     </a>
                   </div>
 
-                  {q.type === 'multiple_choice' && slide?.type === 'multiple_choice' && mcAgg && (
+                  {(q.type === 'multiple_choice' || q.type === 'select_answer') &&
+                    (slide?.type === 'multiple_choice' || slide?.type === 'select_answer') &&
+                    mcAgg && (
                     <div className="space-y-2.5">
-                      {(slide as MultipleChoiceSlide).options.map((opt, idx) => {
+                      {(slide as MultipleChoiceSlide | SelectAnswerSlide).options.map((opt, idx) => {
                         const count = mcAgg.counts[opt.id] ?? 0;
                         const denom = Math.max(1, mcAgg.respondents || mcAgg.totalSelections);
                         const pct = mcAgg.totalSelections > 0 ? (count / denom) * 100 : 0;
@@ -375,6 +407,82 @@ export function ResultsView({
                               <span className="font-bold text-[var(--ml-primary)] tabular-nums">
                                 {w.count}
                               </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {q.type === 'open_ended' && oeAgg && (
+                    <div className="space-y-2">
+                      {oeAgg.items.length === 0 ? (
+                        <p className="m-0 text-xs text-[var(--ml-muted)]">ยังไม่มีคำตอบ</p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {oeAgg.items.slice(0, 12).map((item) => (
+                            <div
+                              key={item.submissionId}
+                              className="rounded-xl bg-[var(--ml-workspace)] px-3 py-2 text-xs"
+                            >
+                              <div className="text-[var(--ml-ink)] break-words">{item.text}</div>
+                              <div className="text-[var(--ml-muted)] mt-0.5">— {item.participantName}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {q.type === 'qa' && qaAgg && (
+                    <div className="space-y-2">
+                      {qaAgg.items.length === 0 ? (
+                        <p className="m-0 text-xs text-[var(--ml-muted)]">ยังไม่มีคำถาม</p>
+                      ) : (
+                        qaAgg.items.slice(0, 12).map((item) => (
+                          <div
+                            key={item.submissionId}
+                            className="rounded-xl bg-[var(--ml-workspace)] px-3 py-2 text-xs flex items-center justify-between gap-2"
+                          >
+                            <span className="text-[var(--ml-ink)] break-words">
+                              {item.text}{' '}
+                              <span className="text-[var(--ml-muted)]">— {item.participantName}</span>
+                            </span>
+                            <span className="font-bold text-[var(--ml-primary)] tabular-nums shrink-0">
+                              👍 {item.upvotes} {item.answered ? '· ✓ ตอบแล้ว' : ''}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {q.type === 'pin_on_image' && pinAgg && (
+                    <div className="text-xs text-[var(--ml-ink-2)] tabular-nums">
+                      ปักหมุดทั้งหมด {formatCount(pinAgg.totalPins)} จุด จากผู้ตอบ{' '}
+                      {formatCount(pinAgg.respondents)} คน
+                      {pinAgg.inZoneCount > 0 ? ` · ถูกโซน ${formatCount(pinAgg.inZoneCount)} จุด` : ''}
+                    </div>
+                  )}
+
+                  {q.type === 'type_answer' && taAgg && (
+                    <div>
+                      {taAgg.topAnswers.length === 0 ? (
+                        <p className="m-0 text-xs text-[var(--ml-muted)]">ยังไม่มีคำตอบ</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {taAgg.topAnswers.slice(0, 24).map((ans) => (
+                            <span
+                              key={ans.key}
+                              className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                ans.isCorrect
+                                  ? 'bg-[var(--ml-success-soft)] text-[var(--ml-success)]'
+                                  : 'bg-[var(--ml-workspace)] text-[var(--ml-ink)]'
+                              }`}
+                            >
+                              {ans.isCorrect ? '✓ ' : ''}
+                              {ans.text}{' '}
+                              <span className="font-bold tabular-nums">{ans.count}</span>
                             </span>
                           ))}
                         </div>

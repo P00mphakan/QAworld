@@ -14,13 +14,15 @@ import {
   GripVertical,
   Info,
   Check,
+  Upload,
+  Target,
+  Flame,
 } from 'lucide-react';
 import { LIMITS } from '../../../shared/constants.js';
 import { graphemeLength } from '../../../shared/normalize.js';
 import type {
   ChoiceOption,
   Deck,
-  MultipleChoiceAggregate,
   Slide,
   SlideAggregate,
   SlideType,
@@ -31,6 +33,7 @@ import type {
 import { api } from '../../lib/api.js';
 import { formatCount, formatTimeShort } from '../../lib/format.js';
 import { shortId } from '../../lib/id.js';
+import { compressImageToDataUrl } from '../../lib/imageCompress.js';
 import { getMcBarColor } from '../../wordcloud/palette.js';
 import { NativeDialog } from '../ui/NativeDialog.js';
 
@@ -41,6 +44,8 @@ interface InspectorPanelProps {
   onlineParticipants: number;
   singleColorMc: boolean;
   onToggleSingleColorMc: (next: boolean) => void;
+  showPinHeatmap?: boolean;
+  onTogglePinHeatmap?: (next: boolean) => void;
   onUpdateSlide: (patch: {
     question?: string;
     description?: string;
@@ -57,6 +62,25 @@ interface InspectorPanelProps {
   refreshToken: number;
 }
 
+function getAggregateCount(agg?: SlideAggregate): number {
+  if (!agg) return 0;
+  switch (agg.type) {
+    case 'wordcloud':
+      return agg.totalEntries;
+    case 'multiple_choice':
+    case 'select_answer':
+      return agg.respondents;
+    case 'open_ended':
+      return agg.totalEntries;
+    case 'qa':
+      return agg.totalQuestions;
+    case 'pin_on_image':
+      return agg.totalPins;
+    case 'type_answer':
+      return agg.totalEntries;
+  }
+}
+
 export function InspectorPanel({
   deck,
   slide,
@@ -64,6 +88,8 @@ export function InspectorPanel({
   onlineParticipants,
   singleColorMc,
   onToggleSingleColorMc,
+  showPinHeatmap = false,
+  onTogglePinHeatmap,
   onUpdateSlide,
   onChangeSlideType,
   onUpdateDeckSettings,
@@ -83,13 +109,11 @@ export function InspectorPanel({
   const [typeChangeTarget, setTypeChangeTarget] = useState<SlideType | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const optionInputsRef = useRef<Array<HTMLInputElement | null>>([]);
   const cancelResetBtnRef = useRef<HTMLButtonElement>(null);
 
-  const responseCount =
-    slide.type === 'wordcloud'
-      ? ((aggregate as WordCloudAggregate | undefined)?.totalEntries ?? 0)
-      : ((aggregate as MultipleChoiceAggregate | undefined)?.respondents ?? 0);
+  const responseCount = getAggregateCount(aggregate);
 
   const loadResponses = useCallback(async () => {
     setLoadingResponses(true);
@@ -116,7 +140,7 @@ export function InspectorPanel({
 
   const optionLabelMap = useMemo(() => {
     const map = new Map<string, string>();
-    if (slide.type === 'multiple_choice') {
+    if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
       for (const o of slide.options) {
         map.set(o.id, o.label);
       }
@@ -147,7 +171,10 @@ export function InspectorPanel({
   const questionLen = graphemeLength(slide.question);
 
   const handleAddOption = (focusNew = true) => {
-    if (slide.type !== 'multiple_choice' || slide.options.length >= LIMITS.mcOptionsMax) return;
+    if (slide.type !== 'multiple_choice' && slide.type !== 'select_answer') return;
+    const maxOpts =
+      slide.type === 'select_answer' ? LIMITS.selectAnswerOptionsMax : LIMITS.mcOptionsMax;
+    if (slide.options.length >= maxOpts) return;
     const nextIdx = slide.options.length;
     const nextOptions: ChoiceOption[] = [
       ...slide.options,
@@ -163,7 +190,10 @@ export function InspectorPanel({
   };
 
   const handleRemoveOption = (idx: number, focusPrev = false) => {
-    if (slide.type !== 'multiple_choice' || slide.options.length <= LIMITS.mcOptionsMin) return;
+    if (slide.type !== 'multiple_choice' && slide.type !== 'select_answer') return;
+    const minOpts =
+      slide.type === 'select_answer' ? LIMITS.selectAnswerOptionsMin : LIMITS.mcOptionsMin;
+    if (slide.options.length <= minOpts) return;
     const nextOptions = slide.options.filter((_, i) => i !== idx);
     onUpdateSlide({ options: nextOptions });
     if (focusPrev) {
@@ -174,7 +204,7 @@ export function InspectorPanel({
   };
 
   const handleMoveOption = (idx: number, delta: -1 | 1) => {
-    if (slide.type !== 'multiple_choice') return;
+    if (slide.type !== 'multiple_choice' && slide.type !== 'select_answer') return;
     const target = idx + delta;
     if (target < 0 || target >= slide.options.length) return;
     const next = [...slide.options];
@@ -257,6 +287,11 @@ export function InspectorPanel({
               >
                 <option value="wordcloud">☁ Word Cloud (เมฆคำ)</option>
                 <option value="multiple_choice">📊 Multiple Choice (หลายตัวเลือก)</option>
+                <option value="open_ended">💬 Open Ended (ตอบปลายเปิด)</option>
+                <option value="qa">❓ Q&amp;A (ถาม-ตอบ &amp; โหวต)</option>
+                <option value="pin_on_image">📍 Pin on Image (ปักหมุดบนภาพ)</option>
+                <option value="select_answer">✅ Select Answer (ควิซเลือกตอบ)</option>
+                <option value="type_answer">⌨ Type Answer (ควิซพิมพ์คำตอบ)</option>
               </select>
             </div>
 
@@ -347,7 +382,7 @@ export function InspectorPanel({
                   <span>แต่ละคำยาวได้ไม่เกิน {slide.settings.maxWordLength} ตัวอักษร</span>
                 </p>
               </div>
-            ) : (
+            ) : slide.type === 'multiple_choice' ? (
               <div className="space-y-4">
                 <div>
                   <div className="flex items-center justify-between mb-2">
@@ -571,6 +606,550 @@ export function InspectorPanel({
                   />
                 </label>
               </div>
+            ) : slide.type === 'open_ended' ? (
+              <div className="space-y-4">
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-2">
+                    รูปแบบการแสดงผล · Layout
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--ml-workspace)]">
+                    {(
+                      [
+                        { id: 'grid', label: 'Grid (การ์ด)' },
+                        { id: 'flow', label: 'Flow (เรียงแถว)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSlide({ settings: { layout: opt.id } })}
+                        className={`h-8 rounded-lg text-xs font-semibold cursor-pointer ${
+                          slide.settings.layout === opt.id
+                            ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
+                            : 'text-[var(--ml-ink-2)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-sm mb-1.5">
+                    <label htmlFor="oe-maxlen" className="font-semibold text-[var(--ml-ink)]">
+                      ความยาวสูงสุด (ตัวอักษร)
+                    </label>
+                    <span className="tabular-nums text-[var(--ml-muted)]">{slide.settings.maxLength}</span>
+                  </div>
+                  <input
+                    id="oe-maxlen"
+                    type="range"
+                    min={LIMITS.openEndedMaxLenMin}
+                    max={LIMITS.openEndedMaxLenMax}
+                    step={25}
+                    value={slide.settings.maxLength}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { maxLength: Number(e.target.value) } })
+                    }
+                    className="w-full accent-[var(--ml-primary)]"
+                  />
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">ส่งได้หลายครั้ง · Multiple</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.allowMultipleSubmissions}
+                    onChange={(e) =>
+                      onUpdateSlide({
+                        settings: { allowMultipleSubmissions: e.target.checked },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            ) : slide.type === 'qa' ? (
+              <div className="space-y-4">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">
+                    อนุญาตให้ผู้ฟังกดโหวตคำถาม (👍)
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.allowUpvotes}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { allowUpvotes: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">ส่งได้หลายคำถาม</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.allowMultipleQuestions}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { allowMultipleQuestions: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-[var(--ml-ink-2)]">สูงสุดต่อคน</span>
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={slide.settings.maxQuestionsPerParticipant <= 1}
+                      onClick={() =>
+                        onUpdateSlide({
+                          settings: {
+                            maxQuestionsPerParticipant: Math.max(
+                              1,
+                              slide.settings.maxQuestionsPerParticipant - 1,
+                            ),
+                          },
+                        })
+                      }
+                      className="w-7 h-7 rounded-full border border-[var(--ml-divider)] hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="text-sm font-semibold tabular-nums w-6 text-center">
+                      {slide.settings.maxQuestionsPerParticipant}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={slide.settings.maxQuestionsPerParticipant >= LIMITS.qaMaxQuestionsMax}
+                      onClick={() =>
+                        onUpdateSlide({
+                          settings: {
+                            maxQuestionsPerParticipant: Math.min(
+                              LIMITS.qaMaxQuestionsMax,
+                              slide.settings.maxQuestionsPerParticipant + 1,
+                            ),
+                          },
+                        })
+                      }
+                      className="w-7 h-7 rounded-full border border-[var(--ml-divider)] hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : slide.type === 'pin_on_image' ? (
+              <div className="space-y-4">
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5">
+                    รูปภาพสำหรับปักหมุด
+                  </span>
+                  <label className="w-full h-10 px-4 rounded-full border border-[var(--ml-divider)] bg-[var(--ml-workspace)] hover:bg-[var(--ml-surface-hover)] text-xs font-semibold text-[var(--ml-ink)] inline-flex items-center justify-center gap-2 cursor-pointer">
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>{uploadingImage ? 'กำลังบีบอัดภาพ…' : 'อัปโหลดรูปภาพ (JPEG/PNG)'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      disabled={uploadingImage}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setUploadingImage(true);
+                        try {
+                          const dataUrl = await compressImageToDataUrl(file);
+                          onUpdateSlide({ settings: { imageUrl: dataUrl } });
+                          onNotify('อัปโหลดและบีบอัดรูปภาพแล้ว', 'success');
+                        } catch {
+                          onNotify('อัปโหลดรูปภาพไม่สำเร็จ', 'danger');
+                        } finally {
+                          setUploadingImage(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {slide.settings.imageUrl && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[var(--ml-ink-2)] flex items-center gap-1">
+                        <Target className="w-3.5 h-3.5 text-[var(--ml-success)]" aria-hidden="true" />
+                        คลิกบนภาพเพื่อตั้ง Target Zone (เฉลย)
+                      </span>
+                      {slide.settings.targetZone && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSlide({ settings: { targetZone: null } })}
+                          className="text-[var(--ml-danger)] font-semibold cursor-pointer hover:underline"
+                        >
+                          ล้างโซน
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const x = Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10;
+                        const y = Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10;
+                        onUpdateSlide({
+                          settings: {
+                            targetZone: {
+                              x: Math.max(0, Math.min(100, x)),
+                              y: Math.max(0, Math.min(100, y)),
+                              radius: slide.settings.targetZone?.radius ?? 14,
+                            },
+                          },
+                        });
+                      }}
+                      className="relative rounded-xl overflow-hidden border border-[var(--ml-divider)] cursor-crosshair bg-[var(--ml-workspace)]"
+                    >
+                      <img
+                        src={slide.settings.imageUrl}
+                        alt="ตัวอย่างภาพตั้ง Target Zone"
+                        className="block w-full h-auto select-none"
+                        draggable={false}
+                      />
+                      {slide.settings.targetZone && (
+                        <svg
+                          viewBox="0 0 100 100"
+                          preserveAspectRatio="none"
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                        >
+                          <circle
+                            cx={slide.settings.targetZone.x}
+                            cy={slide.settings.targetZone.y}
+                            r={slide.settings.targetZone.radius}
+                            fill="rgba(23, 122, 76, 0.22)"
+                            stroke="#177A4C"
+                            strokeWidth="1.5"
+                            strokeDasharray="3 2"
+                          />
+                        </svg>
+                      )}
+                    </div>
+
+                    {slide.settings.targetZone && (
+                      <div>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="text-[var(--ml-ink-2)]">รัศมีโซนเฉลย</span>
+                          <span className="tabular-nums font-semibold">
+                            {slide.settings.targetZone.radius}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={LIMITS.pinZoneMinRadius}
+                          max={LIMITS.pinZoneMaxRadius}
+                          value={slide.settings.targetZone.radius}
+                          onChange={(e) =>
+                            onUpdateSlide({
+                              settings: {
+                                targetZone: {
+                                  ...slide.settings.targetZone!,
+                                  radius: Number(e.target.value),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full accent-[var(--ml-success)]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-2">
+                    จำนวนหมุดต่อคน · Pins per person
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--ml-workspace)]">
+                    {([1, 2, 3] as const).map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => onUpdateSlide({ settings: { pinsPerParticipant: n } })}
+                        className={`h-8 rounded-lg text-sm font-semibold tabular-nums cursor-pointer ${
+                          slide.settings.pinsPerParticipant === n
+                            ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
+                            : 'text-[var(--ml-ink-2)]'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">
+                    แสดงหมุดทันที · Show pins live
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.showPinsImmediately}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { showPinsImmediately: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                {onTogglePinHeatmap && (
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-sm text-[var(--ml-ink)] inline-flex items-center gap-1.5">
+                      <Flame className="w-4 h-4 text-[var(--ml-accent)]" aria-hidden="true" />
+                      แสดง Heatmap ความหนาแน่น
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="ml-switch"
+                      checked={showPinHeatmap}
+                      onChange={(e) => onTogglePinHeatmap(e.target.checked)}
+                    />
+                  </label>
+                )}
+              </div>
+            ) : slide.type === 'select_answer' ? (
+              <div className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-sm font-semibold text-[var(--ml-ink)]">
+                      ตัวเลือกควิซ ({slide.options.length}/{LIMITS.selectAnswerOptionsMax})
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {slide.options.map((opt, idx) => {
+                      const dotColor = getMcBarColor(deck.settings.theme, idx, {
+                        customColor: opt.color,
+                      });
+                      return (
+                        <div key={opt.id} className="flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: dotColor }}
+                            aria-hidden="true"
+                          />
+                          <input
+                            ref={(el) => {
+                              optionInputsRef.current[idx] = el;
+                            }}
+                            type="text"
+                            value={opt.label}
+                            placeholder={`ตัวเลือก ${idx + 1}`}
+                            aria-label={`ตัวเลือก ${idx + 1}`}
+                            onChange={(e) => {
+                              const next = slide.options.map((o, i) =>
+                                i === idx ? { ...o, label: e.target.value } : o,
+                              );
+                              onUpdateSlide({ options: next });
+                            }}
+                            className="ml-field-input flex-1 min-w-0 text-sm"
+                          />
+                          <button
+                            type="button"
+                            aria-pressed={Boolean(opt.isCorrect)}
+                            title={opt.isCorrect ? 'เฉลย: ถูกต้อง' : 'ตั้งเป็นเฉลย'}
+                            onClick={() => {
+                              const next = slide.options.map((o, i) =>
+                                i === idx ? { ...o, isCorrect: !o.isCorrect } : o,
+                              );
+                              onUpdateSlide({ options: next });
+                            }}
+                            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center border cursor-pointer shrink-0 ${
+                              opt.isCorrect
+                                ? 'bg-[var(--ml-success-soft)] border-[var(--ml-success)] text-[var(--ml-success)]'
+                                : 'bg-white border-transparent text-[var(--ml-muted)] hover:bg-[var(--ml-surface-hover)]'
+                            }`}
+                          >
+                            <Check className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={slide.options.length <= LIMITS.selectAnswerOptionsMin}
+                            onClick={() => handleRemoveOption(idx, false)}
+                            aria-label={`ลบตัวเลือก ${idx + 1}`}
+                            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--ml-muted)] hover:text-[var(--ml-danger)] disabled:opacity-35 cursor-pointer"
+                          >
+                            <X className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={slide.options.length >= LIMITS.selectAnswerOptionsMax}
+                    onClick={() => handleAddOption(true)}
+                    className="mt-2.5 w-full h-9 rounded-full border border-[var(--ml-divider)] text-sm font-medium text-[var(--ml-ink)] hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    เพิ่มตัวเลือก
+                  </button>
+                </div>
+
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-2">
+                    เวลาต่อข้อ (วินาที) · Timer
+                  </span>
+                  <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[var(--ml-workspace)]">
+                    {[15, 20, 30, 45, 60].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onUpdateSlide({ settings: { timerSeconds: sec } })}
+                        className={`h-8 rounded-lg text-xs font-semibold tabular-nums cursor-pointer ${
+                          slide.settings.timerSeconds === sec
+                            ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
+                            : 'text-[var(--ml-ink-2)]'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">ตอบเร็วได้คะแนนเพิ่ม</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.fasterGetsMorePoints}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { fasterGetsMorePoints: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">เลือกได้หลายคำตอบ</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.allowMultipleSelection}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { allowMultipleSelection: e.target.checked } })
+                    }
+                  />
+                </label>
+              </div>
+            ) : (
+              /* type_answer */
+              <div className="space-y-4">
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-2">
+                    คำตอบที่ถูกต้อง · Accepted answers
+                  </span>
+                  <div className="space-y-2">
+                    {slide.settings.acceptedAnswers.map((ans, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={ans}
+                          placeholder={`คำเฉลยที่ ${idx + 1}`}
+                          onChange={(e) => {
+                            const next = slide.settings.acceptedAnswers.map((a, i) =>
+                              i === idx ? e.target.value : a,
+                            );
+                            onUpdateSlide({ settings: { acceptedAnswers: next } });
+                          }}
+                          className="ml-field-input flex-1 text-sm"
+                        />
+                        <button
+                          type="button"
+                          disabled={slide.settings.acceptedAnswers.length <= 1}
+                          onClick={() => {
+                            const next = slide.settings.acceptedAnswers.filter((_, i) => i !== idx);
+                            onUpdateSlide({ settings: { acceptedAnswers: next } });
+                          }}
+                          aria-label={`ลบคำเฉลยที่ ${idx + 1}`}
+                          className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--ml-muted)] hover:text-[var(--ml-danger)] disabled:opacity-35 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={slide.settings.acceptedAnswers.length >= LIMITS.typeAnswerMaxAccepted}
+                    onClick={() =>
+                      onUpdateSlide({
+                        settings: {
+                          acceptedAnswers: [...slide.settings.acceptedAnswers, ''],
+                        },
+                      })
+                    }
+                    className="mt-2.5 w-full h-9 rounded-full border border-[var(--ml-divider)] text-sm font-medium text-[var(--ml-ink)] hover:bg-[var(--ml-surface-hover)] disabled:opacity-40 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    เพิ่มคำเฉลย
+                  </button>
+                </div>
+
+                <div>
+                  <span className="block text-sm font-semibold text-[var(--ml-ink)] mb-2">
+                    เวลาต่อข้อ (วินาที) · Timer
+                  </span>
+                  <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[var(--ml-workspace)]">
+                    {[15, 20, 30, 45, 60].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onUpdateSlide({ settings: { timerSeconds: sec } })}
+                        className={`h-8 rounded-lg text-xs font-semibold tabular-nums cursor-pointer ${
+                          slide.settings.timerSeconds === sec
+                            ? 'bg-white text-[var(--ml-ink)] shadow-[var(--shadow-1)]'
+                            : 'text-[var(--ml-ink-2)]'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">ตอบเร็วได้คะแนนเพิ่ม</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.fasterGetsMorePoints}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { fasterGetsMorePoints: e.target.checked } })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-sm text-[var(--ml-ink)]">
+                    แยกตัวพิมพ์เล็ก-ใหญ่ · Case sensitive
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ml-switch"
+                    checked={slide.settings.caseSensitive}
+                    onChange={(e) =>
+                      onUpdateSlide({ settings: { caseSensitive: e.target.checked } })
+                    }
+                  />
+                </label>
+              </div>
             )}
 
             <hr className="border-0 border-t border-[var(--ml-divider)]" />
@@ -701,7 +1280,10 @@ export function InspectorPanel({
                   const answerText =
                     rec.words?.map((w) => w.text).join(', ') ??
                     rec.choiceIds?.map((id) => optionLabelMap.get(id) ?? id).join(' · ') ??
-                    '';
+                    rec.text ??
+                    (rec.pins
+                      ? rec.pins.map((p) => `(${Math.round(p.x)}%, ${Math.round(p.y)}%)`).join(', ')
+                      : '');
                   return (
                     <div
                       key={rec.id}

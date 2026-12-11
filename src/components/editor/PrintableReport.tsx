@@ -3,10 +3,27 @@ import type {
   DeckResultsSummaryResponse,
   MultipleChoiceAggregate,
   MultipleChoiceSlide,
+  OpenEndedAggregate,
+  PinOnImageAggregate,
+  QaAggregate,
+  SelectAnswerAggregate,
+  SelectAnswerSlide,
+  SlideType,
+  TypeAnswerAggregate,
   WordCloudAggregate,
 } from '../../../shared/types.js';
 import { formatRoomCode } from '../../../shared/roomCode.js';
 import { formatCount, formatPercent } from '../../lib/format.js';
+
+const TYPE_NAMES: Record<SlideType, string> = {
+  wordcloud: 'Word Cloud',
+  multiple_choice: 'Multiple Choice',
+  open_ended: 'Open Ended',
+  qa: 'Q&A',
+  pin_on_image: 'Pin on Image',
+  select_answer: 'Select Answer',
+  type_answer: 'Type Answer',
+};
 
 interface PrintableReportProps {
   deck: Deck;
@@ -74,13 +91,20 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
         {summary.questions.map((q) => {
           const slide = deck.slides.find((s) => s.id === q.slideId);
           const mcAgg =
-            q.aggregate.type === 'multiple_choice'
-              ? (q.aggregate as MultipleChoiceAggregate)
+            q.aggregate.type === 'multiple_choice' || q.aggregate.type === 'select_answer'
+              ? (q.aggregate as MultipleChoiceAggregate | SelectAnswerAggregate)
               : null;
           const wcAgg =
             q.aggregate.type === 'wordcloud'
               ? (q.aggregate as WordCloudAggregate)
               : null;
+          const oeAgg =
+            q.aggregate.type === 'open_ended' ? (q.aggregate as OpenEndedAggregate) : null;
+          const qaAgg = q.aggregate.type === 'qa' ? (q.aggregate as QaAggregate) : null;
+          const pinAgg =
+            q.aggregate.type === 'pin_on_image' ? (q.aggregate as PinOnImageAggregate) : null;
+          const taAgg =
+            q.aggregate.type === 'type_answer' ? (q.aggregate as TypeAnswerAggregate) : null;
 
           return (
             <div
@@ -88,7 +112,7 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
               className="border border-[var(--ml-divider)] rounded-lg p-3 print-break-inside-avoid"
             >
               <div className="text-xs text-[var(--ml-muted)]">
-                Q{q.index + 1} · {q.type === 'wordcloud' ? 'Word Cloud' : 'Multiple Choice'} ·
+                Q{q.index + 1} · {TYPE_NAMES[q.type]} ·
                 ผู้ตอบ {q.respondentCount}/{q.totalParticipants}
                 {q.hasCorrectAnswer && q.correctRatePct !== null
                   ? ` · ถูก ${Math.round(q.correctRatePct)}%`
@@ -96,9 +120,9 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
               </div>
               <div className="font-bold text-sm mt-0.5 mb-2">{q.question}</div>
 
-              {mcAgg && slide?.type === 'multiple_choice' && (
+              {mcAgg && (slide?.type === 'multiple_choice' || slide?.type === 'select_answer') && (
                 <div className="space-y-1 text-xs">
-                  {(slide as MultipleChoiceSlide).options.map((opt) => {
+                  {(slide as MultipleChoiceSlide | SelectAnswerSlide).options.map((opt) => {
                     const count = mcAgg.counts[opt.id] ?? 0;
                     const denom = Math.max(1, mcAgg.respondents || mcAgg.totalSelections);
                     return (
@@ -123,6 +147,52 @@ export function PrintableReport({ deck, summary }: PrintableReportProps) {
                     : wcAgg.top
                         .slice(0, 25)
                         .map((w) => `${w.text} (${w.count})`)
+                        .join(' · ')}
+                </div>
+              )}
+
+              {oeAgg && (
+                <div className="space-y-1 text-xs text-[var(--ml-ink-2)]">
+                  {oeAgg.items.length === 0
+                    ? 'ไม่มีคำตอบ'
+                    : oeAgg.items
+                        .slice(0, 15)
+                        .map((i) => (
+                          <div key={i.submissionId}>
+                            • {i.text} ({i.participantName})
+                          </div>
+                        ))}
+                </div>
+              )}
+
+              {qaAgg && (
+                <div className="space-y-1 text-xs text-[var(--ml-ink-2)]">
+                  {qaAgg.items.length === 0
+                    ? 'ไม่มีคำถาม'
+                    : qaAgg.items
+                        .slice(0, 15)
+                        .map((i) => (
+                          <div key={i.submissionId}>
+                            • [{i.upvotes} โหวต{i.answered ? ' · ตอบแล้ว' : ''}] {i.text} ({i.participantName})
+                          </div>
+                        ))}
+                </div>
+              )}
+
+              {pinAgg && (
+                <div className="text-xs text-[var(--ml-ink-2)]">
+                  ปักหมุดทั้งหมด {pinAgg.totalPins} จุด ({pinAgg.respondents} คน)
+                  {pinAgg.inZoneCount > 0 ? ` · ถูกโซน ${pinAgg.inZoneCount} จุด` : ''}
+                </div>
+              )}
+
+              {taAgg && (
+                <div className="text-xs text-[var(--ml-ink-2)]">
+                  {taAgg.topAnswers.length === 0
+                    ? 'ไม่มีคำตอบ'
+                    : taAgg.topAnswers
+                        .slice(0, 25)
+                        .map((a) => `${a.isCorrect ? '✓ ' : ''}${a.text} (${a.count})`)
                         .join(' · ')}
                 </div>
               )}

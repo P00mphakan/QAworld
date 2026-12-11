@@ -30,6 +30,7 @@ import { QrCard } from '../components/present/QrCard.js';
 import { QrFullscreenDialog } from '../components/present/QrFullscreenDialog.js';
 import { LiveFeed } from '../components/present/LiveFeed.js';
 import { ControlBar } from '../components/present/ControlBar.js';
+import { LiveLeaderboardDialog } from '../components/present/LiveLeaderboardDialog.js';
 
 export default function PresentPage() {
   const { code: rawCode } = useParams<{ code: string }>();
@@ -52,7 +53,9 @@ export default function PresentPage() {
 
   const [showQr, setShowQr] = useState(true);
   const [showFeed, setShowFeed] = useState(true);
+  const [showPinHeatmap, setShowPinHeatmap] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [helpDialogOpen, setHelpDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -284,6 +287,24 @@ export default function PresentPage() {
       showToast('เปลี่ยนสถานะไม่สำเร็จ', 'danger');
     }
   }, [deck, activeSlide, showToast]);
+
+  const handleQuizAction = useCallback(
+    async (action: 'start' | 'reveal' | 'reset_timer') => {
+      if (!deck || !activeSlide) return;
+      try {
+        const res = await api.liveState(deck.id, {
+          slideId: activeSlide.id,
+          quizAction: action,
+        });
+        setDeck(res.deck);
+        if (action === 'start') showToast('⏱ เริ่มจับเวลาแล้ว!');
+        else if (action === 'reveal') showToast('✓ เฉลยคำตอบแล้ว', 'success');
+      } catch {
+        showToast('ดำเนินการไม่สำเร็จ', 'danger');
+      }
+    },
+    [deck, activeSlide, showToast],
+  );
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -556,6 +577,10 @@ export default function PresentPage() {
             theme={theme}
             mode="present"
             showNamesInFeed={deck.settings.showNamesInFeed}
+            showPinHeatmap={showPinHeatmap}
+            onAggregateUpdated={(agg) =>
+              setAggregates((prev) => ({ ...prev, [agg.slideId]: agg }))
+            }
             joinHintText={`สแกน QR หรือไปที่ ${stripProtocol(baseUrl)}/join รหัส ${formatRoomCode(code)}`}
             joinBar={joinBar}
             hasRightRail={hasRightRail}
@@ -573,10 +598,12 @@ export default function PresentPage() {
         visible={controlsVisible}
         slides={deck.slides}
         activeSlideIndex={activeSlideIndex}
+        activeSlide={activeSlide}
         votingLocked={Boolean(activeSlide?.state.votingLocked)}
         resultsHidden={Boolean(activeSlide?.state.resultsHidden)}
         showQr={showQr}
         showFeed={showFeed}
+        showPinHeatmap={showPinHeatmap}
         isFullscreen={isFullscreen}
         theme={theme}
         shortcutsDisabled={shortcutsDisabled}
@@ -594,6 +621,9 @@ export default function PresentPage() {
         onToggleQr={() => setShowQr((v) => !v)}
         onOpenFullscreenQr={() => setQrModalOpen(true)}
         onToggleFeed={() => setShowFeed((v) => !v)}
+        onTogglePinHeatmap={() => setShowPinHeatmap((v) => !v)}
+        onQuizAction={(action) => void handleQuizAction(action)}
+        onOpenLeaderboard={() => setLeaderboardOpen(true)}
         onToggleFullscreen={() => void toggleFullscreen()}
         onChangeTheme={(t) => void changeTheme(t)}
         onResetCurrentSlide={() => setResetDialogOpen(true)}
@@ -630,6 +660,13 @@ export default function PresentPage() {
         serverInfo={serverInfo}
         onBaseUrlChange={() => setBaseUrlRev((r) => r + 1)}
         onCopied={() => showToast('คัดลอกลิงก์แล้ว', 'success')}
+      />
+
+      {/* Live Leaderboard Dialog */}
+      <LiveLeaderboardDialog
+        open={leaderboardOpen}
+        deckId={deck.id}
+        onClose={() => setLeaderboardOpen(false)}
       />
 
       {/* Reset current slide confirm dialog */}

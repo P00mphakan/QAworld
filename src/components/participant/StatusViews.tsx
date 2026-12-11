@@ -1,4 +1,5 @@
-import { Lock, Plus, Edit3 } from 'lucide-react';
+import { Lock, Plus, Edit3, Trophy, X } from 'lucide-react';
+import { formatCount } from '../../lib/format.js';
 import { BrandLogo } from '../ui/BrandLogo.js';
 
 interface SubmittedViewProps {
@@ -7,6 +8,7 @@ interface SubmittedViewProps {
   submittedCount: number;
   canSubmitMore: boolean;
   canChangeAnswer: boolean;
+  quizFeedback?: { isCorrect?: boolean; points?: number } | null;
   onAction: () => void;
 }
 
@@ -16,27 +18,64 @@ export function SubmittedView({
   submittedCount,
   canSubmitMore,
   canChangeAnswer,
+  quizFeedback,
   onAction,
 }: SubmittedViewProps) {
+  const isCorrect = quizFeedback?.isCorrect;
+  const points = quizFeedback?.points;
+
   return (
     <div role="status" className="flex-1 flex flex-col items-center justify-center text-center py-6 space-y-5">
-      <div className="w-16 h-16 rounded-full bg-[var(--ml-success-soft)] text-[var(--ml-success)] flex items-center justify-center">
-        <svg viewBox="0 0 24 24" className="w-8 h-8" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path
-            d="M5 13l4 4L19 7"
-            style={{
-              strokeDasharray: 48,
-              animation: 'ml-check-draw 400ms var(--ease-spring) forwards',
-            }}
-          />
-        </svg>
+      <div
+        className={`w-16 h-16 rounded-full flex items-center justify-center ${
+          isCorrect === false
+            ? 'bg-[var(--ml-danger-soft)] text-[var(--ml-danger)]'
+            : 'bg-[var(--ml-success-soft)] text-[var(--ml-success)]'
+        }`}
+      >
+        {isCorrect === false ? (
+          <X className="w-8 h-8" strokeWidth={2.8} aria-hidden="true" />
+        ) : (
+          <svg viewBox="0 0 24 24" className="w-8 h-8" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path
+              d="M5 13l4 4L19 7"
+              style={{
+                strokeDasharray: 48,
+                animation: 'ml-check-draw 400ms var(--ease-spring) forwards',
+              }}
+            />
+          </svg>
+        )}
       </div>
 
       <div>
-        <h2 className="m-0 text-2xl font-bold text-[var(--ml-ink)]">ส่งคำตอบแล้ว!</h2>
-        <p className="m-0 mt-1 text-base text-[var(--ml-ink-2)]">
-          ดูคำตอบของคุณบนจอได้เลย 👀
-        </p>
+        {isCorrect === true ? (
+          <>
+            <h2 className="m-0 text-2xl font-bold text-[var(--ml-success)]">
+              ถูกต้อง! 🎉
+            </h2>
+            {typeof points === 'number' && (
+              <div className="mt-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-sm font-bold tabular-nums">
+                <Trophy className="w-4 h-4" aria-hidden="true" />
+                +{formatCount(points)} คะแนน
+              </div>
+            )}
+          </>
+        ) : isCorrect === false ? (
+          <>
+            <h2 className="m-0 text-2xl font-bold text-[var(--ml-danger)]">ยังไม่ถูก</h2>
+            <p className="m-0 mt-1 text-base text-[var(--ml-ink-2)]">
+              รอข้อถัดไปนะ สู้ๆ!
+            </p>
+          </>
+        ) : (
+          <>
+            <h2 className="m-0 text-2xl font-bold text-[var(--ml-ink)]">ส่งคำตอบแล้ว!</h2>
+            <p className="m-0 mt-1 text-base text-[var(--ml-ink-2)]">
+              ดูคำตอบของคุณบนจอได้เลย 👀
+            </p>
+          </>
+        )}
       </div>
 
       {answerPreview && (

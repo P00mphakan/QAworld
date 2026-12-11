@@ -4,11 +4,16 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   DEFAULT_DECK_SETTINGS,
   DEFAULT_MC_SETTINGS,
+  DEFAULT_OPEN_ENDED_SETTINGS,
+  DEFAULT_PIN_ON_IMAGE_SETTINGS,
+  DEFAULT_QA_SETTINGS,
+  DEFAULT_SELECT_ANSWER_SETTINGS,
   DEFAULT_SLIDE_RUNTIME_STATE,
+  DEFAULT_TYPE_ANSWER_SETTINGS,
   DEFAULT_WORDCLOUD_SETTINGS,
   LIMITS,
 } from '../shared/constants.js';
-import { normalizeWordEntry } from '../shared/normalize.js';
+import { normalizeText, normalizeWordEntry } from '../shared/normalize.js';
 import { generateRoomCode, parseRoomCode } from '../shared/roomCode.js';
 import type {
   AdminMeResponse,
@@ -21,16 +26,23 @@ import type {
   LiveUnchangedResponse,
   MeResponse,
   MultipleChoiceSlide,
+  OpenEndedSlide,
   Participant,
+  PinOnImageSlide,
   ProjectCollaborator,
   ProjectLogEntry,
   ProjectLogsResponse,
   PublicRoomState,
   PublicSlide,
+  QaItem,
+  QaSlide,
+  SelectAnswerSlide,
   ServerInfoResponse,
   SessionMeta,
   Slide,
   SlideAggregate,
+  SlideType,
+  TypeAnswerSlide,
   UserAccount,
   UserSearchResponse,
   WordCloudSlide,
@@ -46,10 +58,20 @@ import {
   validateEmail,
   validateMcSettings,
   validateMultipleChoiceSubmission,
+  validateOpenEndedSettings,
+  validateOpenEndedSubmission,
   validateParticipantName,
   validatePassword,
+  validatePinOnImageSettings,
+  validatePinOnImageSubmission,
+  validateQaSettings,
+  validateQaSubmission,
   validateQuestion,
+  validateSelectAnswerSettings,
+  validateSelectAnswerSubmission,
   validateSlideType,
+  validateTypeAnswerSettings,
+  validateTypeAnswerSubmission,
   validateUsername,
   validateWordCloudSettings,
   validateWordCloudSubmission,
@@ -332,18 +354,96 @@ function buildPublicSlide(slide: Slide): PublicSlide {
       settings: slide.settings,
     };
   }
+  if (slide.type === 'multiple_choice') {
+    return {
+      id: slide.id,
+      type: 'multiple_choice',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      options: slide.options.map((o) => ({
+        id: o.id,
+        label: o.label,
+        ...(o.color ? { color: o.color } : {}),
+      })),
+      settings: slide.settings,
+    };
+  }
+  if (slide.type === 'open_ended') {
+    return {
+      id: slide.id,
+      type: 'open_ended',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      settings: slide.settings,
+    };
+  }
+  if (slide.type === 'qa') {
+    return {
+      id: slide.id,
+      type: 'qa',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      settings: slide.settings,
+    };
+  }
+  if (slide.type === 'pin_on_image') {
+    const revealed = Boolean(slide.state.answerRevealed);
+    return {
+      id: slide.id,
+      type: 'pin_on_image',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      answerRevealed: revealed,
+      settings: {
+        imageUrl: slide.settings.imageUrl,
+        pinsPerParticipant: slide.settings.pinsPerParticipant,
+        allowChangeAnswer: slide.settings.allowChangeAnswer,
+        showPinsImmediately: slide.settings.showPinsImmediately,
+        ...(revealed ? { targetZone: slide.settings.targetZone ?? null } : {}),
+      },
+    };
+  }
+  if (slide.type === 'select_answer') {
+    const revealed = Boolean(slide.state.answerRevealed);
+    return {
+      id: slide.id,
+      type: 'select_answer',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      quizStartedAt: slide.state.quizStartedAt ?? null,
+      quizEndsAt: slide.state.quizEndsAt ?? null,
+      answerRevealed: revealed,
+      options: slide.options.map((o) => ({
+        id: o.id,
+        label: o.label,
+        ...(o.color ? { color: o.color } : {}),
+        ...(revealed ? { isCorrect: Boolean(o.isCorrect) } : {}),
+      })),
+      settings: slide.settings,
+    };
+  }
+  const revealed = Boolean(slide.state.answerRevealed);
   return {
     id: slide.id,
-    type: 'multiple_choice',
+    type: 'type_answer',
     question: slide.question,
     ...(slide.description ? { description: slide.description } : {}),
     votingLocked: slide.state.votingLocked,
-    options: slide.options.map((o) => ({
-      id: o.id,
-      label: o.label,
-      ...(o.color ? { color: o.color } : {}),
-    })),
-    settings: slide.settings,
+    quizStartedAt: slide.state.quizStartedAt ?? null,
+    quizEndsAt: slide.state.quizEndsAt ?? null,
+    answerRevealed: revealed,
+    ...(revealed ? { acceptedAnswers: slide.settings.acceptedAnswers } : {}),
+    settings: {
+      caseSensitive: slide.settings.caseSensitive,
+      timerSeconds: slide.settings.timerSeconds,
+      fasterGetsMorePoints: slide.settings.fasterGetsMorePoints,
+      maxLength: slide.settings.maxLength,
+    },
   };
 }
 
@@ -357,18 +457,28 @@ async function buildPublicRoomState(
   const activeSlide = activeIdx >= 0 ? deck.slides[activeIdx]! : null;
 
   let results: SlideAggregate | undefined;
-  if (
+  let qaItems: QaItem[] | undefined;
+  const wantsResults =
     deck.settings.showResultsOnPhones &&
     deck.live.isLive &&
     activeSlide &&
-    !activeSlide.state.resultsHidden
-  ) {
-    const aggs = await store.getAggregates(deck.id, deck.activeSessionId, [activeSlide]);
-    results = aggs[activeSlide.id];
+    !activeSlide.state.resultsHidden;
+  const isQa = deck.live.isLive && activeSlide?.type === 'qa';
+
+  if (wantsResults || isQa) {
+    const aggs = await store.getAggregates(deck.id, deck.activeSessionId, [activeSlide!]);
+    const agg = aggs[activeSlide!.id];
+    if (wantsResults) results = agg;
+    if (isQa && agg?.type === 'qa') qaItems = agg.items;
+  }
+
+  let v = deck.live.stateVersion;
+  if (wantsResults || isQa) {
+    v += await store.getVersion(deck.id);
   }
 
   return {
-    v: deck.live.stateVersion,
+    v,
     code: deck.roomCode,
     deckTitle: deck.title,
     theme: deck.settings.theme,
@@ -379,10 +489,11 @@ async function buildPublicRoomState(
     slide: activeSlide ? buildPublicSlide(activeSlide) : null,
     showResultsOnPhones: deck.settings.showResultsOnPhones,
     ...(results ? { results } : {}),
+    ...(qaItems ? { qaItems } : {}),
   };
 }
 
-function createDefaultSlide(type: 'wordcloud' | 'multiple_choice', question?: string): Slide {
+function createDefaultSlide(type: SlideType, question?: string): Slide {
   const now = Date.now();
   const id = crypto.randomUUID();
   if (type === 'wordcloud') {
@@ -397,16 +508,85 @@ function createDefaultSlide(type: 'wordcloud' | 'multiple_choice', question?: st
     };
     return slide;
   }
-  const slide: MultipleChoiceSlide = {
+  if (type === 'multiple_choice') {
+    const slide: MultipleChoiceSlide = {
+      id,
+      type: 'multiple_choice',
+      question: question || 'เลือกคำตอบที่คุณต้องการ',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+      options: [
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 1' },
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 2' },
+      ],
+      settings: { ...DEFAULT_MC_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  if (type === 'open_ended') {
+    const slide: OpenEndedSlide = {
+      id,
+      type: 'open_ended',
+      question: question || 'แสดงความคิดเห็นของคุณได้เลย',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+      settings: { ...DEFAULT_OPEN_ENDED_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  if (type === 'qa') {
+    const slide: QaSlide = {
+      id,
+      type: 'qa',
+      question: question || 'มีคำถามอะไรอยากถามไหม?',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+      settings: { ...DEFAULT_QA_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  if (type === 'pin_on_image') {
+    const slide: PinOnImageSlide = {
+      id,
+      type: 'pin_on_image',
+      question: question || 'ปักหมุดลงบนตำแหน่งที่ต้องการ',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+      settings: { ...DEFAULT_PIN_ON_IMAGE_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  if (type === 'select_answer') {
+    const slide: SelectAnswerSlide = {
+      id,
+      type: 'select_answer',
+      question: question || 'ข้อใดต่อไปนี้ถูกต้อง?',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE, answerRevealed: false },
+      options: [
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 1', isCorrect: true },
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 2', isCorrect: false },
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 3', isCorrect: false },
+        { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 4', isCorrect: false },
+      ],
+      settings: { ...DEFAULT_SELECT_ANSWER_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  const slide: TypeAnswerSlide = {
     id,
-    type: 'multiple_choice',
-    question: question || 'เลือกคำตอบที่คุณต้องการ',
-    state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
-    options: [
-      { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 1' },
-      { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 2' },
-    ],
-    settings: { ...DEFAULT_MC_SETTINGS },
+    type: 'type_answer',
+    question: question || 'พิมพ์คำตอบที่ถูกต้อง',
+    state: { ...DEFAULT_SLIDE_RUNTIME_STATE, answerRevealed: false },
+    settings: {
+      ...DEFAULT_TYPE_ANSWER_SETTINGS,
+      acceptedAnswers: ['คำตอบ'],
+    },
     createdAt: now,
     updatedAt: now,
   };
@@ -442,7 +622,7 @@ export function createApp(): express.Express {
   });
 
   const participantJson = express.json({ limit: '2kb' });
-  const adminJson = express.json({ limit: '256kb' });
+  const adminJson = express.json({ limit: LIMITS.adminBodyMaxBytes });
 
   app.use((req, res, next) => {
     if (req.path.startsWith('/api/sessions/')) {
@@ -866,11 +1046,15 @@ export function createApp(): express.Express {
       const roomCode = await allocateUniqueRoomCode(store);
 
       const clonedSlides: Slide[] = source.slides.map((s) => {
-        if (s.type === 'wordcloud') {
+        if (s.type === 'multiple_choice' || s.type === 'select_answer') {
           return {
             ...structuredClone(s),
             id: crypto.randomUUID(),
             state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+            options: s.options.map((o) => ({
+              ...o,
+              id: crypto.randomUUID().slice(0, 8),
+            })),
             createdAt: now,
             updatedAt: now,
           };
@@ -879,10 +1063,6 @@ export function createApp(): express.Express {
           ...structuredClone(s),
           id: crypto.randomUUID(),
           state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
-          options: s.options.map((o) => ({
-            ...o,
-            id: crypto.randomUUID().slice(0, 8),
-          })),
           createdAt: now,
           updatedAt: now,
         };
@@ -1149,9 +1329,60 @@ export function createApp(): express.Express {
           }
           slide.settings = sCheck.value;
         }
-      } else {
+      } else if (slide.type === 'wordcloud') {
         if (body.settings !== undefined) {
           const sCheck = validateWordCloudSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else if (slide.type === 'open_ended') {
+        if (body.settings !== undefined) {
+          const sCheck = validateOpenEndedSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else if (slide.type === 'qa') {
+        if (body.settings !== undefined) {
+          const sCheck = validateQaSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else if (slide.type === 'pin_on_image') {
+        if (body.settings !== undefined) {
+          const sCheck = validatePinOnImageSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else if (slide.type === 'select_answer') {
+        if (body.options !== undefined) {
+          const optCheck = validateChoiceOptions(
+            body.options,
+            LIMITS.selectAnswerOptionsMin,
+            LIMITS.selectAnswerOptionsMax,
+          );
+          if (!optCheck.ok) {
+            throw new AppError(optCheck.code, optCheck.message, { field: optCheck.field });
+          }
+          slide.options = optCheck.value;
+        }
+        if (body.settings !== undefined) {
+          const sCheck = validateSelectAnswerSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else if (slide.type === 'type_answer') {
+        if (body.settings !== undefined) {
+          const sCheck = validateTypeAnswerSettings(slide.settings, body.settings);
           if (!sCheck.ok) {
             throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
           }
@@ -1224,15 +1455,8 @@ export function createApp(): express.Express {
       const src = deck.slides[idx]!;
       const now = Date.now();
       const clone: Slide =
-        src.type === 'wordcloud'
+        src.type === 'multiple_choice' || src.type === 'select_answer'
           ? {
-              ...structuredClone(src),
-              id: crypto.randomUUID(),
-              state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
-              createdAt: now,
-              updatedAt: now,
-            }
-          : {
               ...structuredClone(src),
               id: crypto.randomUUID(),
               state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
@@ -1240,6 +1464,13 @@ export function createApp(): express.Express {
                 ...o,
                 id: crypto.randomUUID().slice(0, 8),
               })),
+              createdAt: now,
+              updatedAt: now,
+            }
+          : {
+              ...structuredClone(src),
+              id: crypto.randomUUID(),
+              state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
               createdAt: now,
               updatedAt: now,
             };
@@ -1369,8 +1600,11 @@ export function createApp(): express.Express {
         slideId?: unknown;
         votingLocked?: unknown;
         resultsHidden?: unknown;
+        quizAction?: unknown;
+        answerRevealed?: unknown;
       };
 
+      const now = Date.now();
       let changed = false;
       if (body.activeSlideId !== undefined) {
         if (typeof body.activeSlideId !== 'string') {
@@ -1380,7 +1614,7 @@ export function createApp(): express.Express {
         if (!exists) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
         if (deck.live.activeSlideId !== body.activeSlideId) {
           deck.live.activeSlideId = body.activeSlideId;
-          deck.live.slideActivatedAt = Date.now();
+          deck.live.slideActivatedAt = now;
           changed = true;
         }
       }
@@ -1408,12 +1642,42 @@ export function createApp(): express.Express {
             changed = true;
           }
         }
+        if (typeof body.answerRevealed === 'boolean') {
+          if (targetSlide.state.answerRevealed !== body.answerRevealed) {
+            targetSlide.state.answerRevealed = body.answerRevealed;
+            changed = true;
+          }
+        }
+        if (body.quizAction === 'start') {
+          const timerS =
+            targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
+              ? targetSlide.settings.timerSeconds
+              : 20;
+          targetSlide.state.quizStartedAt = now;
+          targetSlide.state.quizEndsAt = now + timerS * 1000;
+          targetSlide.state.answerRevealed = false;
+          targetSlide.state.votingLocked = false;
+          deck.live.slideActivatedAt = now;
+          changed = true;
+        } else if (body.quizAction === 'reveal') {
+          targetSlide.state.answerRevealed = true;
+          if (targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer') {
+            targetSlide.state.votingLocked = true;
+          }
+          changed = true;
+        } else if (body.quizAction === 'reset_timer') {
+          targetSlide.state.quizStartedAt = null;
+          targetSlide.state.quizEndsAt = null;
+          targetSlide.state.answerRevealed = false;
+          targetSlide.state.votingLocked = false;
+          changed = true;
+        }
       }
 
       if (changed) {
         deck.live.stateVersion += 1;
         deck.version += 1;
-        deck.updatedAt = Date.now();
+        deck.updatedAt = now;
       }
 
       const saved = await store.saveDeck(deck);
@@ -1655,6 +1919,86 @@ export function createApp(): express.Express {
     }),
   );
 
+  app.patch(
+    '/api/decks/:deckId/slides/:slideId/qa/:submissionId',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+
+      const slide = deck.slides.find((s) => s.id === req.params.slideId);
+      if (!slide || slide.type !== 'qa') {
+        throw new AppError('SLIDE_NOT_FOUND', 'Q&A slide not found');
+      }
+      const answered = (req.body as { answered?: unknown } | undefined)?.answered;
+      if (typeof answered !== 'boolean') {
+        throw new AppError('VALIDATION_FAILED', 'answered must be boolean', {
+          field: 'answered',
+        });
+      }
+      const aggregate = await store.setQaAnswered(
+        deck.id,
+        deck.activeSessionId,
+        slide,
+        req.params.submissionId!,
+        answered,
+      );
+      res.json({ ok: true, aggregate });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides/:slideId/type-answer/approve',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+
+      const slide = deck.slides.find((s) => s.id === req.params.slideId);
+      if (!slide || slide.type !== 'type_answer') {
+        throw new AppError('SLIDE_NOT_FOUND', 'Type Answer slide not found');
+      }
+      const rawText = (req.body as { answerText?: unknown } | undefined)?.answerText;
+      if (typeof rawText !== 'string') {
+        throw new AppError('VALIDATION_FAILED', 'answerText is required', {
+          field: 'answerText',
+        });
+      }
+      const norm = normalizeText(rawText, slide.settings.maxLength);
+      if (!norm.ok) {
+        throw new AppError(norm.code, 'Invalid answerText', { field: 'answerText' });
+      }
+      if (!slide.settings.acceptedAnswers.includes(norm.text)) {
+        if (slide.settings.acceptedAnswers.length >= LIMITS.typeAnswerMaxAccepted) {
+          throw new AppError(
+            'VALIDATION_FAILED',
+            `Maximum ${LIMITS.typeAnswerMaxAccepted} accepted answers`,
+          );
+        }
+        slide.settings.acceptedAnswers = [
+          ...slide.settings.acceptedAnswers.filter((a) => a.trim() !== ''),
+          norm.text,
+        ];
+        slide.updatedAt = Date.now();
+        deck.version += 1;
+        deck.updatedAt = slide.updatedAt;
+        if (deck.live.activeSlideId === slide.id && deck.live.isLive) {
+          deck.live.stateVersion += 1;
+        }
+      }
+      const saved = await store.saveDeck(deck);
+      const savedSlide = saved.slides.find((s) => s.id === slide.id) as TypeAnswerSlide;
+      const aggregate = await store.approveTypeAnswer(
+        saved.id,
+        saved.activeSessionId,
+        savedSlide,
+        norm.text,
+      );
+      await logProjectAction(store, saved.id, user, 'slide_updated', `Approved: ${norm.text}`);
+      res.json({ ok: true, deck: saved, aggregate });
+    }),
+  );
+
   app.post(
     '/api/decks/:deckId/slides/:slideId/demo',
     ah(async (req, res) => {
@@ -1670,6 +2014,23 @@ export function createApp(): express.Express {
         ? Math.max(1, Math.min(100, Math.round(rawCount)))
         : 20;
 
+      const demoOpenEnded = [
+        'กิจกรรมสนุกมาก ได้ลงมือทำจริงและเข้าใจงานทันตกรรมมากขึ้นค่ะ',
+        'รุ่นพี่ใจดีและให้คำปรึกษาเรื่องการเตรียมพอร์ตดีมากครับ',
+        'ชอบโซนห้องปฏิบัติการมาก อยากลองทำหัตถการเพิ่มอีก',
+        'The hands-on simulation lab was super inspiring and memorable!',
+        'Friendly atmosphere, clear explanations, and great campus tour.',
+        'ได้เห็นภาพชีวิตนักศึกษาทันตแพทย์ชัดเจนขึ้นเยอะเลยครับ',
+      ];
+      const demoQa = [
+        'ปี 1 เรียนวิชาอะไรบ้างคะ และหนักมากไหม?',
+        'TCAS รอบ Portfolio ต้องเตรียมผลงานแบบไหนบ้างครับ?',
+        'How are clinical rotations structured in Years 4–6?',
+        'มีทุนการศึกษาหรือกิจกรรมชมรมอะไรให้เข้าร่วมบ้างคะ?',
+        'การสอบสัมภาษณ์เน้นถามเรื่องอะไรเป็นหลักครับ?',
+        'What is the ratio of lab practice to lectures in the first two years?',
+      ];
+
       const baseTs = Date.now();
       for (let i = 0; i < count; i++) {
         const pid = crypto.randomUUID();
@@ -1684,7 +2045,7 @@ export function createApp(): express.Express {
         };
         await store.addParticipant(deck.id, deck.activeSessionId, participant);
 
-        if (slide.type === 'multiple_choice') {
+        if (slide.type === 'multiple_choice' || slide.type === 'select_answer') {
           const opt = slide.options[Math.floor(Math.random() * slide.options.length)]!;
           const choiceIds = [opt.id];
           if (slide.settings.allowMultipleSelection && slide.options.length > 1 && Math.random() > 0.5) {
@@ -1703,7 +2064,7 @@ export function createApp(): express.Express {
             submittedAt: baseTs + i,
             responseMs,
           });
-        } else {
+        } else if (slide.type === 'wordcloud') {
           const picked: WordEntry[] = [];
           const wordCount = Math.min(
             slide.settings.wordsPerSubmission,
@@ -1732,6 +2093,93 @@ export function createApp(): express.Express {
               responseMs,
             });
           }
+        } else if (slide.type === 'open_ended') {
+          const text = demoOpenEnded[i % demoOpenEnded.length]!.slice(0, slide.settings.maxLength);
+          await store.submit({
+            deckId: deck.id,
+            sessionId: deck.activeSessionId,
+            slide,
+            participantId: pid,
+            participantName: name,
+            clientSubmissionId: `demo-${pid}`,
+            showNamesInFeed: deck.settings.showNamesInFeed,
+            text,
+            submittedAt: baseTs + i,
+            responseMs,
+          });
+        } else if (slide.type === 'qa') {
+          const text = demoQa[i % demoQa.length]!;
+          const out = await store.submit({
+            deckId: deck.id,
+            sessionId: deck.activeSessionId,
+            slide,
+            participantId: pid,
+            participantName: name,
+            clientSubmissionId: `demo-${pid}`,
+            showNamesInFeed: deck.settings.showNamesInFeed,
+            text,
+            submittedAt: baseTs + i,
+            responseMs,
+          });
+          // Add a couple upvotes on early questions
+          const upCount = i < 4 ? (4 - i) * 2 : 0;
+          for (let u = 0; u < upCount; u++) {
+            await store.toggleQaUpvote(
+              deck.id,
+              deck.activeSessionId,
+              slide.id,
+              out.response.submissionId,
+              `demo-voter-${u}`,
+            );
+          }
+        } else if (slide.type === 'pin_on_image') {
+          const tz = slide.settings.targetZone;
+          const pins = Array.from({ length: slide.settings.pinsPerParticipant }, (_, pi) => {
+            if (tz && (i + pi) % 2 === 0) {
+              const angle = ((i * 73 + pi * 120) % 360) * (Math.PI / 180);
+              const dist = Math.min(tz.radius * 0.75, 1 + ((i * 3) % Math.max(2, Math.floor(tz.radius))));
+              return {
+                x: Math.max(2, Math.min(98, Math.round((tz.x + Math.cos(angle) * dist) * 10) / 10)),
+                y: Math.max(2, Math.min(98, Math.round((tz.y + Math.sin(angle) * dist) * 10) / 10)),
+              };
+            }
+            return {
+              x: Math.round((12 + ((i * 19 + pi * 27) % 76)) * 10) / 10,
+              y: Math.round((14 + ((i * 23 + pi * 31) % 72)) * 10) / 10,
+            };
+          });
+          await store.submit({
+            deckId: deck.id,
+            sessionId: deck.activeSessionId,
+            slide,
+            participantId: pid,
+            participantName: name,
+            clientSubmissionId: `demo-${pid}`,
+            showNamesInFeed: deck.settings.showNamesInFeed,
+            pins,
+            submittedAt: baseTs + i,
+            responseMs,
+          });
+        } else if (slide.type === 'type_answer') {
+          const acc = slide.settings.acceptedAnswers.filter((a) => a.trim() !== '');
+          const right = acc[0] || 'คำตอบ';
+          const wrongChoices = ['ไม่แน่ใจ', 'ตัวเลือกอื่น', 'Test', 'CMU'];
+          const text =
+            i % 2 === 0
+              ? right
+              : wrongChoices[i % wrongChoices.length]!.slice(0, slide.settings.maxLength);
+          await store.submit({
+            deckId: deck.id,
+            sessionId: deck.activeSessionId,
+            slide,
+            participantId: pid,
+            participantName: name,
+            clientSubmissionId: `demo-${pid}`,
+            showNamesInFeed: deck.settings.showNamesInFeed,
+            text,
+            submittedAt: baseTs + i,
+            responseMs,
+          });
         }
       }
 
@@ -1882,7 +2330,7 @@ export function createApp(): express.Express {
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="mentilive-export.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        `attachment; filename="dentlive-export.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       );
       res.setHeader('Cache-Control', 'no-store');
       res.send(csv);
@@ -2045,6 +2493,8 @@ export function createApp(): express.Express {
         clientSubmissionId?: unknown;
         choiceIds?: unknown;
         words?: unknown;
+        text?: unknown;
+        pins?: unknown;
       };
 
       const activeSlide = deck.live.activeSlideId
@@ -2055,6 +2505,13 @@ export function createApp(): express.Express {
       }
       if (activeSlide.state.votingLocked) {
         throw new AppError('VOTING_LOCKED', 'Voting is currently locked');
+      }
+      if (
+        (activeSlide.type === 'select_answer' || activeSlide.type === 'type_answer') &&
+        activeSlide.state.quizEndsAt &&
+        Date.now() > activeSlide.state.quizEndsAt
+      ) {
+        throw new AppError('VOTING_LOCKED', 'Time is up for this question');
       }
 
       const cidCheck = validateClientSubmissionId(body.clientSubmissionId);
@@ -2090,6 +2547,111 @@ export function createApp(): express.Express {
         return;
       }
 
+      if (activeSlide.type === 'select_answer') {
+        const saCheck = validateSelectAnswerSubmission(activeSlide, body.choiceIds);
+        if (!saCheck.ok) {
+          throw new AppError(saCheck.code, saCheck.message, { field: saCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          choiceIds: saCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
+      if (activeSlide.type === 'open_ended') {
+        const oeCheck = validateOpenEndedSubmission(activeSlide, body.text);
+        if (!oeCheck.ok) {
+          throw new AppError(oeCheck.code, oeCheck.message, { field: oeCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          text: oeCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
+      if (activeSlide.type === 'qa') {
+        const qaCheck = validateQaSubmission(activeSlide, body.text);
+        if (!qaCheck.ok) {
+          throw new AppError(qaCheck.code, qaCheck.message, { field: qaCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          text: qaCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
+      if (activeSlide.type === 'pin_on_image') {
+        const pinCheck = validatePinOnImageSubmission(activeSlide, body.pins);
+        if (!pinCheck.ok) {
+          throw new AppError(pinCheck.code, pinCheck.message, { field: pinCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          pins: pinCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
+      if (activeSlide.type === 'type_answer') {
+        const taCheck = validateTypeAnswerSubmission(activeSlide, body.text);
+        if (!taCheck.ok) {
+          throw new AppError(taCheck.code, taCheck.message, { field: taCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          text: taCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
       const wcCheck = validateWordCloudSubmission(activeSlide, body.words);
       if (!wcCheck.ok) {
         throw new AppError(wcCheck.code, wcCheck.message, { field: wcCheck.field });
@@ -2107,6 +2669,65 @@ export function createApp(): express.Express {
       });
       res.setHeader('Cache-Control', 'no-store');
       res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:code/qa/upvote',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const token = extractBearerToken(req);
+      const verified = verifyParticipantToken(
+        token,
+        deck.id,
+        deck.activeSessionId,
+        deck.sessions.map((s) => s.id),
+      );
+      if (!verified.valid) {
+        throw new AppError(
+          verified.reason,
+          verified.reason === 'SESSION_RESET'
+            ? 'Session was reset; please rejoin'
+            : 'Invalid participant token',
+        );
+      }
+
+      if (!deck.live.isLive) {
+        throw new AppError('ROOM_NOT_LIVE', 'Presentation is not live');
+      }
+
+      const body = (req.body ?? {}) as { slideId?: unknown; submissionId?: unknown };
+      const activeSlide = deck.live.activeSlideId
+        ? deck.slides.find((s) => s.id === deck.live.activeSlideId) ?? null
+        : null;
+      if (!activeSlide || body.slideId !== activeSlide.id || activeSlide.type !== 'qa') {
+        throw new AppError('SLIDE_NOT_ACTIVE', 'Q&A slide is not active');
+      }
+      if (!activeSlide.settings.allowUpvotes) {
+        throw new AppError('FORBIDDEN', 'Upvoting is disabled for this Q&A');
+      }
+      if (typeof body.submissionId !== 'string' || !body.submissionId) {
+        throw new AppError('BAD_REQUEST', 'submissionId is required', {
+          field: 'submissionId',
+        });
+      }
+
+      const result = await store.toggleQaUpvote(
+        deck.id,
+        deck.activeSessionId,
+        activeSlide.id,
+        body.submissionId,
+        verified.pid,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
     }),
   );
 

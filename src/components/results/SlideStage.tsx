@@ -3,15 +3,26 @@ import { EyeOff, Lock, Check } from 'lucide-react';
 import type {
   DeckId,
   MultipleChoiceAggregate,
+  OpenEndedAggregate,
+  PinOnImageAggregate,
+  QaAggregate,
+  SelectAnswerAggregate,
   Slide,
   SlideAggregate,
   ThemeId,
+  TypeAnswerAggregate,
   WordCloudAggregate,
 } from '../../../shared/types.js';
 import { formatCount } from '../../lib/format.js';
 import { BrandLogo } from '../ui/BrandLogo.js';
 import { WordCloudView } from './WordCloudView.js';
 import { McBarChart } from './McBarChart.js';
+import { OpenEndedView } from './OpenEndedView.js';
+import { QaView } from './QaView.js';
+import { PinOnImageView } from './PinOnImageView.js';
+import { SelectAnswerView } from './SelectAnswerView.js';
+import { TypeAnswerView } from './TypeAnswerView.js';
+import { QuizCountdownBadge } from './QuizCountdownBadge.js';
 
 interface SlideStageProps {
   deckId?: DeckId;
@@ -22,7 +33,9 @@ interface SlideStageProps {
   showSample?: boolean;
   showNamesInFeed?: boolean;
   singleColorMc?: boolean;
+  showPinHeatmap?: boolean;
   onQuestionChange?: (nextQuestion: string) => void;
+  onAggregateUpdated?: (agg: SlideAggregate) => void;
   titleInputRef?: React.RefObject<HTMLTextAreaElement | null>;
   joinHintText?: string;
   /** Present mode overlays */
@@ -39,6 +52,27 @@ function getTitleFontU(text: string): number {
   return 64;
 }
 
+function getStageResponseCount(slide: Slide, aggregate?: SlideAggregate): number {
+  if (!aggregate) return 0;
+  switch (aggregate.type) {
+    case 'wordcloud':
+      return (aggregate as WordCloudAggregate).totalEntries;
+    case 'multiple_choice':
+      return (aggregate as MultipleChoiceAggregate).respondents;
+    case 'open_ended':
+      return (aggregate as OpenEndedAggregate).totalEntries;
+    case 'qa':
+      return (aggregate as QaAggregate).totalQuestions;
+    case 'pin_on_image':
+      return (aggregate as PinOnImageAggregate).totalPins;
+    case 'select_answer':
+      return (aggregate as SelectAnswerAggregate).respondents;
+    case 'type_answer':
+      return (aggregate as TypeAnswerAggregate).totalEntries;
+  }
+  return slide.type ? 0 : 0;
+}
+
 export function SlideStage({
   deckId,
   slide,
@@ -48,7 +82,9 @@ export function SlideStage({
   showSample = false,
   showNamesInFeed = true,
   singleColorMc = false,
+  showPinHeatmap = false,
   onQuestionChange,
+  onAggregateUpdated,
   titleInputRef,
   joinHintText,
   joinBar,
@@ -67,7 +103,6 @@ export function SlideStage({
   const titleSizeU = getTitleFontU(slide.question);
   const resultsHidden = isPresent && slide.state.resultsHidden;
 
-  // Auto-size inline editor textarea height
   useEffect(() => {
     const el = textareaRef.current;
     if (!el || !isEditor) return;
@@ -75,29 +110,23 @@ export function SlideStage({
     el.style.height = `${el.scrollHeight}px`;
   }, [slide.question, titleSizeU, isEditor, textareaRef]);
 
-  const responseCount =
-    slide.type === 'wordcloud'
-      ? ((aggregate as WordCloudAggregate | undefined)?.totalEntries ?? 0)
-      : ((aggregate as MultipleChoiceAggregate | undefined)?.respondents ?? 0);
-
+  const responseCount = getStageResponseCount(slide, aggregate);
   const wcRespondents =
-    slide.type === 'wordcloud'
-      ? ((aggregate as WordCloudAggregate | undefined)?.respondents ?? 0)
+    slide.type === 'wordcloud' && aggregate?.type === 'wordcloud'
+      ? (aggregate as WordCloudAggregate).respondents
       : 0;
 
-  // Content area reference units for Word Cloud SVG
   const contentWidthU = hasRightRail ? 1350 : 1776;
   const contentHeightU = isPresent ? 660 : 720;
+  const isQuiz = slide.type === 'select_answer' || slide.type === 'type_answer';
 
   return (
     <div
       data-theme={theme}
       className={`slide-stage w-full h-full flex flex-col ${className}`}
     >
-      {/* Top join bar in presentation (or preview-as-presented) */}
       {joinBar && <div className="shrink-0 w-full">{joinBar}</div>}
 
-      {/* Body row: main stage + optional right rail */}
       <div
         className="flex-1 min-h-0 flex relative"
         style={{
@@ -108,7 +137,6 @@ export function SlideStage({
           gap: hasRightRail ? 'calc(44 * var(--u))' : '0px',
         }}
       >
-        {/* Brand logo top-right in Editor / Thumbnail (in Present, logo lives in JoinBar unless hidden) */}
         {!joinBar && (
           <div
             className="absolute pointer-events-none"
@@ -121,14 +149,13 @@ export function SlideStage({
           </div>
         )}
 
-        {/* Main stage column */}
         <div className="flex-1 min-w-0 flex flex-col relative">
           {/* Question Title */}
           <div
             className="shrink-0"
             style={{
               maxWidth: joinBar ? '100%' : 'calc(1540 * var(--u))',
-              marginBottom: 'calc(24 * var(--u))',
+              marginBottom: 'calc(20 * var(--u))',
             }}
           >
             {isEditor && onQuestionChange ? (
@@ -164,23 +191,32 @@ export function SlideStage({
               </h1>
             )}
 
-            {slide.type === 'multiple_choice' && slide.settings.allowMultipleSelection && !isThumb && (
-              <p
-                className="m-0"
-                style={{
-                  fontSize: 'calc(24 * var(--u))',
-                  lineHeight: 1.45,
-                  color: 'var(--stage-ink-2)',
-                  marginTop: 'calc(6 * var(--u))',
-                }}
-              >
-                เลือกได้สูงสุด {slide.settings.maxSelections} ข้อ
-                {!showSample && responseCount > 0 ? ` · ${formatCount(responseCount)} คนตอบ` : ''}
-              </p>
+            {/* Subtitles / Quiz countdown badge */}
+            {!isThumb && (
+              <div className="flex flex-wrap items-center" style={{ gap: 'calc(12 * var(--u))', marginTop: 'calc(8 * var(--u))' }}>
+                {slide.type === 'multiple_choice' && slide.settings.allowMultipleSelection && (
+                  <p
+                    className="m-0"
+                    style={{ fontSize: 'calc(24 * var(--u))', lineHeight: 1.45, color: 'var(--stage-ink-2)' }}
+                  >
+                    เลือกได้สูงสุด {slide.settings.maxSelections} ข้อ
+                    {!showSample && responseCount > 0 ? ` · ${formatCount(responseCount)} คนตอบ` : ''}
+                  </p>
+                )}
+                {isQuiz && (
+                  <QuizCountdownBadge
+                    timerSeconds={slide.settings.timerSeconds}
+                    quizStartedAt={slide.state.quizStartedAt}
+                    quizEndsAt={slide.state.quizEndsAt}
+                    answerRevealed={slide.state.answerRevealed}
+                    votingLocked={slide.state.votingLocked}
+                  />
+                )}
+              </div>
             )}
           </div>
 
-          {/* Chart / Cloud Area */}
+          {/* Chart / Content Area */}
           <div className="flex-1 min-h-0 relative">
             {resultsHidden ? (
               <div className="w-full h-full flex items-center justify-center">
@@ -211,10 +247,7 @@ export function SlideStage({
                   </div>
                   <div
                     className="tabular-nums"
-                    style={{
-                      fontSize: 'calc(26 * var(--u))',
-                      color: 'var(--stage-ink-2)',
-                    }}
+                    style={{ fontSize: 'calc(26 * var(--u))', color: 'var(--stage-ink-2)' }}
                   >
                     {formatCount(responseCount)} คำตอบ
                   </div>
@@ -233,7 +266,7 @@ export function SlideStage({
                 interactive={interactive}
                 joinHintText={joinHintText}
               />
-            ) : (
+            ) : slide.type === 'multiple_choice' ? (
               <McBarChart
                 options={slide.options}
                 aggregate={aggregate?.type === 'multiple_choice' ? aggregate : undefined}
@@ -242,6 +275,56 @@ export function SlideStage({
                 showSample={showSample}
                 singleColor={singleColorMc}
                 interactive={interactive}
+              />
+            ) : slide.type === 'open_ended' ? (
+              <OpenEndedView
+                aggregate={aggregate?.type === 'open_ended' ? aggregate : undefined}
+                layout={slide.settings.layout}
+                showSample={showSample}
+                showNames={showNamesInFeed}
+                joinHintText={joinHintText}
+              />
+            ) : slide.type === 'qa' ? (
+              <QaView
+                deckId={deckId}
+                slideId={slide.id}
+                aggregate={aggregate?.type === 'qa' ? aggregate : undefined}
+                showSample={showSample}
+                showNames={showNamesInFeed}
+                interactive={interactive}
+                joinHintText={joinHintText}
+                onAggregateUpdated={(agg) => onAggregateUpdated?.(agg)}
+              />
+            ) : slide.type === 'pin_on_image' ? (
+              <PinOnImageView
+                settings={slide.settings}
+                aggregate={aggregate?.type === 'pin_on_image' ? aggregate : undefined}
+                answerRevealed={Boolean(slide.state.answerRevealed)}
+                showHeatmap={showPinHeatmap}
+                showSample={showSample}
+                showNames={showNamesInFeed}
+                interactive={interactive}
+              />
+            ) : slide.type === 'select_answer' ? (
+              <SelectAnswerView
+                options={slide.options}
+                settings={slide.settings}
+                aggregate={aggregate?.type === 'select_answer' ? aggregate : undefined}
+                theme={theme}
+                answerRevealed={Boolean(slide.state.answerRevealed)}
+                showSample={showSample}
+              />
+            ) : (
+              <TypeAnswerView
+                deckId={deckId}
+                slideId={slide.id}
+                settings={slide.settings}
+                aggregate={aggregate?.type === 'type_answer' ? aggregate : undefined}
+                answerRevealed={Boolean(slide.state.answerRevealed)}
+                showSample={showSample}
+                interactive={interactive}
+                joinHintText={joinHintText}
+                onApproved={(agg) => onAggregateUpdated?.(agg)}
               />
             )}
           </div>
@@ -313,7 +396,6 @@ export function SlideStage({
           )}
         </div>
 
-        {/* Right rail (QR + Live feed) */}
         {hasRightRail && rightRail && (
           <div
             className="shrink-0 flex flex-col min-h-0"

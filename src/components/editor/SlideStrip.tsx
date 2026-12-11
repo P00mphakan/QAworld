@@ -10,12 +10,10 @@ import {
   LayoutGrid,
 } from 'lucide-react';
 import type {
-  MultipleChoiceAggregate,
   Slide,
   SlideAggregate,
   SlideId,
   ThemeId,
-  WordCloudAggregate,
 } from '../../../shared/types.js';
 import { SlideStage } from '../results/SlideStage.js';
 
@@ -43,15 +41,23 @@ interface MenuAnchor {
   top: number;
 }
 
-function getSlideResponseCount(slide: Slide, agg?: SlideAggregate): number {
+function getSlideResponseCount(_slide: Slide, agg?: SlideAggregate): number {
   if (!agg) return 0;
-  if (slide.type === 'wordcloud' && agg.type === 'wordcloud') {
-    return (agg as WordCloudAggregate).totalEntries;
+  switch (agg.type) {
+    case 'wordcloud':
+      return agg.totalEntries;
+    case 'multiple_choice':
+    case 'select_answer':
+      return agg.respondents;
+    case 'open_ended':
+      return agg.totalEntries;
+    case 'qa':
+      return agg.totalQuestions;
+    case 'pin_on_image':
+      return agg.totalPins;
+    case 'type_answer':
+      return agg.totalEntries;
   }
-  if (slide.type === 'multiple_choice' && agg.type === 'multiple_choice') {
-    return (agg as MultipleChoiceAggregate).respondents;
-  }
-  return 0;
 }
 
 export function SlideStrip({
@@ -320,11 +326,36 @@ export function SlideStrip({
                         <circle cx="5" cy="9" r="2.6" fill="#E5566A" />
                         <circle cx="9" cy="9" r="2.6" fill="#E5566A" />
                       </svg>
-                    ) : (
+                    ) : slide.type === 'multiple_choice' ? (
                       <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
                         <rect x="1" y="7" width="3" height="6" rx="1" fill="#4353D6" />
                         <rect x="5.5" y="4" width="3" height="9" rx="1" fill="#4353D6" />
                         <rect x="10" y="1" width="3" height="12" rx="1" fill="#4353D6" />
+                      </svg>
+                    ) : slide.type === 'open_ended' ? (
+                      <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
+                        <rect x="1" y="2" width="12" height="8" rx="2" fill="#0F7F72" />
+                        <path d="M4 10v3l3-3H4z" fill="#0F7F72" />
+                      </svg>
+                    ) : slide.type === 'qa' ? (
+                      <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
+                        <rect x="1" y="2" width="9" height="6" rx="1.5" fill="#7A4BD0" />
+                        <rect x="4" y="6" width="9" height="6" rx="1.5" fill="#A882F0" />
+                      </svg>
+                    ) : slide.type === 'pin_on_image' ? (
+                      <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
+                        <circle cx="7" cy="5.5" r="3.5" fill="#1F6FB8" />
+                        <path d="M7 13L4.2 7.5h5.6L7 13z" fill="#1F6FB8" />
+                      </svg>
+                    ) : slide.type === 'select_answer' ? (
+                      <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
+                        <rect x="1" y="1" width="12" height="12" rx="3" fill="#177A4C" />
+                        <path d="M4 7l2 2 4-4" fill="none" stroke="#FFF" strokeWidth="1.8" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 14 14" className="w-2.5 h-2.5">
+                        <rect x="1" y="2" width="12" height="10" rx="2" fill="#D97706" />
+                        <path d="M4 5.5h6M7 5.5v4" stroke="#FFF" strokeWidth="1.6" />
                       </svg>
                     )}
                   </span>

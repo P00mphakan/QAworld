@@ -5,6 +5,7 @@ import { POLL_INTERVALS } from '../../shared/constants.js';
 import { parseRoomCode } from '../../shared/roomCode.js';
 import type {
   OptionId,
+  PinPoint,
   PublicRoomState,
   RoomCode,
   SlideId,
@@ -28,6 +29,11 @@ import { CodeForm } from '../components/participant/CodeForm.js';
 import { NameForm } from '../components/participant/NameForm.js';
 import { WordCloudForm } from '../components/participant/WordCloudForm.js';
 import { ChoiceCards } from '../components/participant/ChoiceCards.js';
+import { OpenEndedForm } from '../components/participant/OpenEndedForm.js';
+import { QaForm } from '../components/participant/QaForm.js';
+import { PinOnImageForm } from '../components/participant/PinOnImageForm.js';
+import { SelectAnswerForm } from '../components/participant/SelectAnswerForm.js';
+import { TypeAnswerForm } from '../components/participant/TypeAnswerForm.js';
 import { LockedView, SubmittedView, WaitingView } from '../components/participant/StatusViews.js';
 
 function isLocalNetworkHost(): boolean {
@@ -63,6 +69,8 @@ export default function JoinPage() {
     count: number;
     preview: string;
     choiceIds?: OptionId[];
+    pins?: PinPoint[];
+    quizFeedback?: { isCorrect?: boolean; points?: number } | null;
   } | null>(null);
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [toast, setToast] = useState<ToastItem | null>(null);
@@ -357,7 +365,11 @@ export default function JoinPage() {
   };
 
   const handleSubmitAnswer = async (
-    payload: { words: string[] } | { choiceIds: OptionId[] },
+    payload:
+      | { words: string[] }
+      | { choiceIds: OptionId[] }
+      | { text: string }
+      | { pins: PinPoint[] },
   ): Promise<boolean> => {
     if (!activeCode || !identity || !room?.slide) return false;
     const slide = room.slide;
@@ -373,10 +385,24 @@ export default function JoinPage() {
           words: payload.words,
         });
       }
+      if ('choiceIds' in payload) {
+        return api.submitResponse(activeCode, token, {
+          slideId: slide.id,
+          clientSubmissionId,
+          choiceIds: payload.choiceIds,
+        });
+      }
+      if ('pins' in payload) {
+        return api.submitResponse(activeCode, token, {
+          slideId: slide.id,
+          clientSubmissionId,
+          pins: payload.pins,
+        });
+      }
       return api.submitResponse(activeCode, token, {
         slideId: slide.id,
         clientSubmissionId,
-        choiceIds: payload.choiceIds,
+        text: payload.text,
       });
     };
 
@@ -406,12 +432,16 @@ export default function JoinPage() {
       let preview = '';
       if ('words' in payload) {
         preview = (res.accepted.length > 0 ? res.accepted : payload.words).join(' · ');
-      } else if (slide.type === 'multiple_choice') {
+      } else if ('choiceIds' in payload && (slide.type === 'multiple_choice' || slide.type === 'select_answer')) {
         const labelMap = new Map(slide.options.map((o) => [o.id, o.label]));
         preview = (res.choiceIds ?? payload.choiceIds)
           .map((id) => labelMap.get(id) ?? '')
           .filter(Boolean)
           .join(' · ');
+      } else if ('pins' in payload) {
+        preview = `ปักหมุด ${payload.pins.length} จุด`;
+      } else if ('text' in payload) {
+        preview = payload.text;
       }
 
       const nextCount = (submittedState?.count ?? 0) + 1;
@@ -420,10 +450,27 @@ export default function JoinPage() {
         lastAnswerText: preview,
         choiceIds: res.choiceIds,
       });
+
+      if (slide.type === 'qa') {
+        setToast({
+          id: String(Date.now()),
+          message: 'ส่งคำถามแล้ว! คุณสามารถกดโหวตคำถามอื่นๆ ด้านล่างได้',
+          tone: 'success',
+          durationMs: 3000,
+        });
+        void fetchRoomStateOnce(activeCode);
+        return true;
+      }
+
       setSubmittedState({
         count: nextCount,
         preview,
         choiceIds: res.choiceIds,
+        pins: res.pins ?? ('pins' in payload ? payload.pins : undefined),
+        quizFeedback:
+          res.isCorrect !== undefined || res.points !== undefined
+            ? { isCorrect: res.isCorrect, points: res.points }
+            : null,
       });
       setEditingAnswer(false);
       return true;
@@ -436,6 +483,8 @@ export default function JoinPage() {
           setSubmitError('มีผู้ใช้ส่งคำตอบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดส่งอีกครั้ง');
         } else if (err.code === 'DUPLICATE_ENTRY') {
           setSubmitError('คุณส่งคำนี้ไปแล้ว ลองพิมพ์คำอื่นนะ');
+        } else if (err.code === 'ALREADY_ANSWERED') {
+          setSubmitError('คุณส่งคำตอบในข้อนี้แล้ว');
         } else if (err.code === 'SUBMISSION_LIMIT_REACHED') {
           setSubmitError('คุณส่งครบจำนวนครั้งที่กำหนดในสไลด์นี้แล้ว');
           setEditingAnswer(false);
@@ -565,19 +614,36 @@ export default function JoinPage() {
               participantName={identity.name}
               answerPreview={submittedState?.preview}
             />
+          ) : room.slide.type === 'qa' ? (
+            <QaForm
+              key={room.slide.id}
+              roomCode={activeCode}
+              token={identity.token}
+              slide={room.slide}
+              qaItems={room.qaItems ?? []}
+              submitting={submitting}
+              error={submitError}
+              onSubmitQuestion={(text) => handleSubmitAnswer({ text })}
+            />
           ) : submittedState && !editingAnswer ? (
             <SubmittedView
               participantName={identity.name}
               answerPreview={submittedState.preview}
               submittedCount={submittedState.count}
+              quizFeedback={submittedState.quizFeedback}
               canSubmitMore={
-                room.slide.type === 'wordcloud' &&
-                room.slide.settings.allowMultipleSubmissions &&
-                submittedState.count < room.slide.settings.maxSubmissionsPerParticipant
+                (room.slide.type === 'wordcloud' &&
+                  room.slide.settings.allowMultipleSubmissions &&
+                  submittedState.count < room.slide.settings.maxSubmissionsPerParticipant) ||
+                (room.slide.type === 'open_ended' &&
+                  room.slide.settings.allowMultipleSubmissions &&
+                  submittedState.count < room.slide.settings.maxSubmissionsPerParticipant)
               }
               canChangeAnswer={
-                room.slide.type === 'multiple_choice' &&
-                room.slide.settings.allowChangeAnswer
+                (room.slide.type === 'multiple_choice' &&
+                  room.slide.settings.allowChangeAnswer) ||
+                (room.slide.type === 'pin_on_image' &&
+                  room.slide.settings.allowChangeAnswer)
               }
               onAction={() => {
                 setSubmitError(null);
@@ -593,7 +659,7 @@ export default function JoinPage() {
               error={submitError}
               onSubmitWords={(words) => handleSubmitAnswer({ words })}
             />
-          ) : (
+          ) : room.slide.type === 'multiple_choice' ? (
             <ChoiceCards
               key={room.slide.id}
               slide={room.slide}
@@ -602,6 +668,40 @@ export default function JoinPage() {
               submitting={submitting}
               error={submitError}
               onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
+            />
+          ) : room.slide.type === 'open_ended' ? (
+            <OpenEndedForm
+              key={room.slide.id}
+              slide={room.slide}
+              submitting={submitting}
+              error={submitError}
+              onSubmitText={(text) => handleSubmitAnswer({ text })}
+            />
+          ) : room.slide.type === 'pin_on_image' ? (
+            <PinOnImageForm
+              key={room.slide.id}
+              slide={room.slide}
+              initialPins={submittedState?.pins}
+              submitting={submitting}
+              error={submitError}
+              onSubmitPins={(pins) => handleSubmitAnswer({ pins })}
+            />
+          ) : room.slide.type === 'select_answer' ? (
+            <SelectAnswerForm
+              key={room.slide.id}
+              slide={room.slide}
+              theme={room.theme}
+              submitting={submitting}
+              error={submitError}
+              onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
+            />
+          ) : (
+            <TypeAnswerForm
+              key={room.slide.id}
+              slide={room.slide}
+              submitting={submitting}
+              error={submitError}
+              onSubmitText={(text) => handleSubmitAnswer({ text })}
             />
           )}
         </main>

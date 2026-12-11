@@ -7,7 +7,11 @@ import type {
   OptionId,
   Participant,
   ParticipantId,
+  PinPoint,
   ProjectLogEntry,
+  QaAggregate,
+  QaSlide,
+  QaUpvoteResponse,
   RoomCode,
   SessionId,
   Slide,
@@ -17,6 +21,8 @@ import type {
   SubmissionId,
   SubmissionRecord,
   SubmitResponse,
+  TypeAnswerAggregate,
+  TypeAnswerSlide,
   UserAccount,
   UserId,
   WordEntry,
@@ -34,6 +40,8 @@ export interface SubmitCommand {
   showNamesInFeed: boolean;
   choiceIds?: OptionId[];
   words?: WordEntry[];
+  text?: string;
+  pins?: PinPoint[];
   submittedAt?: number;
   slideActivatedAt?: number | null;
   responseMs?: number;
@@ -124,6 +132,26 @@ export interface DataStore {
     sessionId: SessionId,
     slide: Slide,
   ): Promise<SlideAggregate>;
+  toggleQaUpvote(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId: SlideId,
+    submissionId: SubmissionId,
+    participantId: ParticipantId,
+  ): Promise<QaUpvoteResponse>;
+  setQaAnswered(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: QaSlide,
+    submissionId: SubmissionId,
+    answered: boolean,
+  ): Promise<QaAggregate>;
+  approveTypeAnswer(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: TypeAnswerSlide,
+    answerText: string,
+  ): Promise<TypeAnswerAggregate>;
 
   // Reads
   getVersion(deckId: DeckId): Promise<number>;

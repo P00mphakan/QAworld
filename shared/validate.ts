@@ -11,9 +11,21 @@ import type {
   ErrorCode,
   MultipleChoiceSettings,
   MultipleChoiceSlide,
+  OpenEndedSettings,
+  OpenEndedSlide,
   OptionId,
+  PinOnImageSettings,
+  PinOnImageSlide,
+  PinPoint,
+  PinTargetZone,
+  QaSettings,
+  QaSlide,
+  SelectAnswerSettings,
+  SelectAnswerSlide,
   Slide,
   SlideType,
+  TypeAnswerSettings,
+  TypeAnswerSlide,
   WordCloudSettings,
   WordCloudSlide,
   WordEntry,
@@ -88,10 +100,22 @@ export function validateDeckSettingsPatch(
 }
 
 export function validateSlideType(raw: unknown): ValidationResult<SlideType> {
-  if (raw === 'wordcloud' || raw === 'multiple_choice') {
+  if (
+    raw === 'wordcloud' ||
+    raw === 'multiple_choice' ||
+    raw === 'open_ended' ||
+    raw === 'qa' ||
+    raw === 'pin_on_image' ||
+    raw === 'select_answer' ||
+    raw === 'type_answer'
+  ) {
     return { ok: true, value: raw };
   }
-  return fail('VALIDATION_FAILED', 'Slide type must be wordcloud or multiple_choice', 'type');
+  return fail(
+    'VALIDATION_FAILED',
+    'Invalid slide type',
+    'type',
+  );
 }
 
 export function validateQuestion(raw: unknown): ValidationResult<string> {
@@ -131,14 +155,18 @@ export function validateDescription(raw: unknown): ValidationResult<string> {
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-export function validateChoiceOptions(raw: unknown): ValidationResult<ChoiceOption[]> {
+export function validateChoiceOptions(
+  raw: unknown,
+  minOptions: number = LIMITS.mcOptionsMin,
+  maxOptions: number = LIMITS.mcOptionsMax,
+): ValidationResult<ChoiceOption[]> {
   if (!Array.isArray(raw)) {
     return fail('VALIDATION_FAILED', 'options must be an array', 'options');
   }
-  if (raw.length < LIMITS.mcOptionsMin || raw.length > LIMITS.mcOptionsMax) {
+  if (raw.length < minOptions || raw.length > maxOptions) {
     return fail(
       'VALIDATION_FAILED',
-      `Options count must be between ${LIMITS.mcOptionsMin} and ${LIMITS.mcOptionsMax}`,
+      `Options count must be between ${minOptions} and ${maxOptions}`,
       'options',
     );
   }
@@ -400,6 +428,448 @@ export function validateWordCloudSubmission(
 
 export function isSlide(x: unknown): x is Slide {
   return Boolean(x && typeof x === 'object' && ('type' in x));
+}
+
+// ───────────────────────────── New Slide Type Settings Validators ─────────────────────────────
+export function validateOpenEndedSettings(
+  current: OpenEndedSettings,
+  patch: unknown,
+): ValidationResult<OpenEndedSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: OpenEndedSettings = { ...current };
+
+  if (p.maxLength !== undefined) {
+    if (
+      typeof p.maxLength !== 'number' ||
+      !Number.isInteger(p.maxLength) ||
+      p.maxLength < LIMITS.openEndedMaxLenMin ||
+      p.maxLength > LIMITS.openEndedMaxLenMax
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `maxLength must be ${LIMITS.openEndedMaxLenMin}..${LIMITS.openEndedMaxLenMax}`,
+        'settings.maxLength',
+      );
+    }
+    next.maxLength = p.maxLength;
+  }
+  if (p.allowMultipleSubmissions !== undefined) {
+    if (typeof p.allowMultipleSubmissions !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'allowMultipleSubmissions must be boolean', 'settings.allowMultipleSubmissions');
+    }
+    next.allowMultipleSubmissions = p.allowMultipleSubmissions;
+  }
+  if (p.maxSubmissionsPerParticipant !== undefined) {
+    if (
+      typeof p.maxSubmissionsPerParticipant !== 'number' ||
+      !Number.isInteger(p.maxSubmissionsPerParticipant) ||
+      p.maxSubmissionsPerParticipant < 1 ||
+      p.maxSubmissionsPerParticipant > LIMITS.openEndedMaxSubmissionsMax
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `maxSubmissionsPerParticipant must be 1..${LIMITS.openEndedMaxSubmissionsMax}`,
+        'settings.maxSubmissionsPerParticipant',
+      );
+    }
+    next.maxSubmissionsPerParticipant = p.maxSubmissionsPerParticipant;
+  }
+  if (p.layout !== undefined) {
+    if (p.layout !== 'grid' && p.layout !== 'flow') {
+      return fail('VALIDATION_FAILED', 'layout must be grid or flow', 'settings.layout');
+    }
+    next.layout = p.layout;
+  }
+
+  return { ok: true, value: next };
+}
+
+export function validateQaSettings(
+  current: QaSettings,
+  patch: unknown,
+): ValidationResult<QaSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: QaSettings = { ...current };
+
+  if (p.allowUpvotes !== undefined) {
+    if (typeof p.allowUpvotes !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'allowUpvotes must be boolean', 'settings.allowUpvotes');
+    }
+    next.allowUpvotes = p.allowUpvotes;
+  }
+  if (p.allowMultipleQuestions !== undefined) {
+    if (typeof p.allowMultipleQuestions !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'allowMultipleQuestions must be boolean', 'settings.allowMultipleQuestions');
+    }
+    next.allowMultipleQuestions = p.allowMultipleQuestions;
+  }
+  if (p.maxQuestionsPerParticipant !== undefined) {
+    if (
+      typeof p.maxQuestionsPerParticipant !== 'number' ||
+      !Number.isInteger(p.maxQuestionsPerParticipant) ||
+      p.maxQuestionsPerParticipant < 1 ||
+      p.maxQuestionsPerParticipant > LIMITS.qaMaxQuestionsMax
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `maxQuestionsPerParticipant must be 1..${LIMITS.qaMaxQuestionsMax}`,
+        'settings.maxQuestionsPerParticipant',
+      );
+    }
+    next.maxQuestionsPerParticipant = p.maxQuestionsPerParticipant;
+  }
+  if (p.showAnsweredFilter !== undefined) {
+    if (typeof p.showAnsweredFilter !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'showAnsweredFilter must be boolean', 'settings.showAnsweredFilter');
+    }
+    next.showAnsweredFilter = p.showAnsweredFilter;
+  }
+
+  return { ok: true, value: next };
+}
+
+function isValidImageUrl(url: string): boolean {
+  if (url === '') return true;
+  if (url.length > LIMITS.pinMaxImageDataUrlBytes) return false;
+  return (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url) ||
+    /^https?:\/\/\S+$/i.test(url) ||
+    url.startsWith('/')
+  );
+}
+
+export function validatePinTargetZone(raw: unknown): ValidationResult<PinTargetZone | null> {
+  if (raw === null) return { ok: true, value: null };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fail('VALIDATION_FAILED', 'targetZone must be an object or null', 'settings.targetZone');
+  }
+  const z = raw as Record<string, unknown>;
+  if (
+    typeof z.x !== 'number' || !Number.isFinite(z.x) || z.x < 0 || z.x > 100 ||
+    typeof z.y !== 'number' || !Number.isFinite(z.y) || z.y < 0 || z.y > 100 ||
+    typeof z.radius !== 'number' ||
+    !Number.isFinite(z.radius) ||
+    z.radius < LIMITS.pinZoneMinRadius ||
+    z.radius > LIMITS.pinZoneMaxRadius
+  ) {
+    return fail('VALIDATION_FAILED', 'Invalid targetZone coordinates or radius', 'settings.targetZone');
+  }
+  return {
+    ok: true,
+    value: {
+      x: Math.round(z.x * 100) / 100,
+      y: Math.round(z.y * 100) / 100,
+      radius: Math.round(z.radius * 100) / 100,
+    },
+  };
+}
+
+export function validatePinOnImageSettings(
+  current: PinOnImageSettings,
+  patch: unknown,
+): ValidationResult<PinOnImageSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: PinOnImageSettings = { ...current };
+
+  if (p.imageUrl !== undefined) {
+    if (typeof p.imageUrl !== 'string' || !isValidImageUrl(p.imageUrl)) {
+      return fail(
+        'VALIDATION_FAILED',
+        'Image must be a valid URL or compressed image under 380 KB',
+        'settings.imageUrl',
+      );
+    }
+    next.imageUrl = p.imageUrl;
+  }
+  if (p.pinsPerParticipant !== undefined) {
+    if (p.pinsPerParticipant !== 1 && p.pinsPerParticipant !== 2 && p.pinsPerParticipant !== 3) {
+      return fail('VALIDATION_FAILED', 'pinsPerParticipant must be 1, 2, or 3', 'settings.pinsPerParticipant');
+    }
+    next.pinsPerParticipant = p.pinsPerParticipant;
+  }
+  if (p.allowChangeAnswer !== undefined) {
+    if (typeof p.allowChangeAnswer !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'allowChangeAnswer must be boolean', 'settings.allowChangeAnswer');
+    }
+    next.allowChangeAnswer = p.allowChangeAnswer;
+  }
+  if (p.targetZone !== undefined) {
+    const zRes = validatePinTargetZone(p.targetZone);
+    if (!zRes.ok) return zRes;
+    next.targetZone = zRes.value;
+  }
+  if (p.showPinsImmediately !== undefined) {
+    if (typeof p.showPinsImmediately !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'showPinsImmediately must be boolean', 'settings.showPinsImmediately');
+    }
+    next.showPinsImmediately = p.showPinsImmediately;
+  }
+
+  return { ok: true, value: next };
+}
+
+export function validateSelectAnswerSettings(
+  current: SelectAnswerSettings,
+  patch: unknown,
+): ValidationResult<SelectAnswerSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: SelectAnswerSettings = { ...current };
+
+  if (p.timerSeconds !== undefined) {
+    if (
+      typeof p.timerSeconds !== 'number' ||
+      !Number.isInteger(p.timerSeconds) ||
+      p.timerSeconds < LIMITS.quizTimerMinSeconds ||
+      p.timerSeconds > LIMITS.quizTimerMaxSeconds
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `timerSeconds must be ${LIMITS.quizTimerMinSeconds}..${LIMITS.quizTimerMaxSeconds}`,
+        'settings.timerSeconds',
+      );
+    }
+    next.timerSeconds = p.timerSeconds;
+  }
+  if (p.fasterGetsMorePoints !== undefined) {
+    if (typeof p.fasterGetsMorePoints !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'fasterGetsMorePoints must be boolean', 'settings.fasterGetsMorePoints');
+    }
+    next.fasterGetsMorePoints = p.fasterGetsMorePoints;
+  }
+  if (p.showCorrectAfterClose !== undefined) {
+    if (typeof p.showCorrectAfterClose !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'showCorrectAfterClose must be boolean', 'settings.showCorrectAfterClose');
+    }
+    next.showCorrectAfterClose = p.showCorrectAfterClose;
+  }
+  if (p.allowMultipleSelection !== undefined) {
+    if (typeof p.allowMultipleSelection !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'allowMultipleSelection must be boolean', 'settings.allowMultipleSelection');
+    }
+    next.allowMultipleSelection = p.allowMultipleSelection;
+  }
+
+  return { ok: true, value: next };
+}
+
+export function validateTypeAnswerSettings(
+  current: TypeAnswerSettings,
+  patch: unknown,
+): ValidationResult<TypeAnswerSettings> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('VALIDATION_FAILED', 'settings must be an object', 'settings');
+  }
+  const p = patch as Record<string, unknown>;
+  const next: TypeAnswerSettings = { ...current };
+
+  if (p.maxLength !== undefined) {
+    if (
+      typeof p.maxLength !== 'number' ||
+      !Number.isInteger(p.maxLength) ||
+      p.maxLength < LIMITS.typeAnswerMaxLengthMin ||
+      p.maxLength > LIMITS.typeAnswerMaxLengthMax
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `maxLength must be ${LIMITS.typeAnswerMaxLengthMin}..${LIMITS.typeAnswerMaxLengthMax}`,
+        'settings.maxLength',
+      );
+    }
+    next.maxLength = p.maxLength;
+  }
+  if (p.timerSeconds !== undefined) {
+    if (
+      typeof p.timerSeconds !== 'number' ||
+      !Number.isInteger(p.timerSeconds) ||
+      p.timerSeconds < LIMITS.quizTimerMinSeconds ||
+      p.timerSeconds > LIMITS.quizTimerMaxSeconds
+    ) {
+      return fail(
+        'VALIDATION_FAILED',
+        `timerSeconds must be ${LIMITS.quizTimerMinSeconds}..${LIMITS.quizTimerMaxSeconds}`,
+        'settings.timerSeconds',
+      );
+    }
+    next.timerSeconds = p.timerSeconds;
+  }
+  if (p.fasterGetsMorePoints !== undefined) {
+    if (typeof p.fasterGetsMorePoints !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'fasterGetsMorePoints must be boolean', 'settings.fasterGetsMorePoints');
+    }
+    next.fasterGetsMorePoints = p.fasterGetsMorePoints;
+  }
+  if (p.caseSensitive !== undefined) {
+    if (typeof p.caseSensitive !== 'boolean') {
+      return fail('VALIDATION_FAILED', 'caseSensitive must be boolean', 'settings.caseSensitive');
+    }
+    next.caseSensitive = p.caseSensitive;
+  }
+  if (p.acceptedAnswers !== undefined) {
+    if (!Array.isArray(p.acceptedAnswers) || p.acceptedAnswers.length > LIMITS.typeAnswerMaxAccepted) {
+      return fail(
+        'VALIDATION_FAILED',
+        `acceptedAnswers must be an array of at most ${LIMITS.typeAnswerMaxAccepted} items`,
+        'settings.acceptedAnswers',
+      );
+    }
+    const cleaned: string[] = [];
+    for (let i = 0; i < p.acceptedAnswers.length; i++) {
+      const raw = p.acceptedAnswers[i];
+      if (typeof raw !== 'string') {
+        return fail('VALIDATION_FAILED', 'Each accepted answer must be a string', `settings.acceptedAnswers[${i}]`);
+      }
+      if (raw.trim() === '') {
+        cleaned.push('');
+        continue;
+      }
+      const norm = normalizeText(raw, next.maxLength);
+      if (!norm.ok) {
+        return fail(
+          norm.code,
+          `Accepted answer must be at most ${next.maxLength} characters`,
+          `settings.acceptedAnswers[${i}]`,
+        );
+      }
+      cleaned.push(norm.text);
+    }
+    next.acceptedAnswers = cleaned.length > 0 ? cleaned : [''];
+  }
+
+  return { ok: true, value: next };
+}
+
+// ───────────────────────────── New Slide Type Submission Validators ─────────────────────────────
+export function validateOpenEndedSubmission(
+  slide: OpenEndedSlide,
+  rawText: unknown,
+): ValidationResult<string> {
+  if (typeof rawText !== 'string') {
+    return fail('TEXT_EMPTY', 'Enter your answer', 'text');
+  }
+  const res = normalizeText(rawText, slide.settings.maxLength);
+  if (!res.ok) {
+    return fail(
+      res.code,
+      res.code === 'TEXT_EMPTY'
+        ? 'Answer cannot be empty'
+        : `Answer must be at most ${slide.settings.maxLength} characters`,
+      'text',
+    );
+  }
+  return { ok: true, value: res.text };
+}
+
+export function validateQaSubmission(
+  _slide: QaSlide,
+  rawText: unknown,
+): ValidationResult<string> {
+  if (typeof rawText !== 'string') {
+    return fail('TEXT_EMPTY', 'Enter your question', 'text');
+  }
+  const res = normalizeText(rawText, LIMITS.qaMaxLen);
+  if (!res.ok) {
+    return fail(
+      res.code,
+      res.code === 'TEXT_EMPTY'
+        ? 'Question cannot be empty'
+        : `Question must be at most ${LIMITS.qaMaxLen} characters`,
+      'text',
+    );
+  }
+  return { ok: true, value: res.text };
+}
+
+export function validatePinOnImageSubmission(
+  slide: PinOnImageSlide,
+  rawPins: unknown,
+): ValidationResult<PinPoint[]> {
+  if (!Array.isArray(rawPins) || rawPins.length === 0) {
+    return fail('VALIDATION_FAILED', 'Place at least one pin on the image', 'pins');
+  }
+  if (rawPins.length > slide.settings.pinsPerParticipant) {
+    return fail(
+      'VALIDATION_FAILED',
+      `Place at most ${slide.settings.pinsPerParticipant} pin(s)`,
+      'pins',
+    );
+  }
+  const out: PinPoint[] = [];
+  for (let i = 0; i < rawPins.length; i++) {
+    const item = rawPins[i];
+    if (!item || typeof item !== 'object') {
+      return fail('VALIDATION_FAILED', 'Invalid pin coordinate', `pins[${i}]`);
+    }
+    const pt = item as Record<string, unknown>;
+    if (
+      typeof pt.x !== 'number' || !Number.isFinite(pt.x) || pt.x < 0 || pt.x > 100 ||
+      typeof pt.y !== 'number' || !Number.isFinite(pt.y) || pt.y < 0 || pt.y > 100
+    ) {
+      return fail('VALIDATION_FAILED', 'Pin coordinates must be between 0 and 100', `pins[${i}]`);
+    }
+    out.push({
+      x: Math.round(pt.x * 100) / 100,
+      y: Math.round(pt.y * 100) / 100,
+    });
+  }
+  return { ok: true, value: out };
+}
+
+export function validateSelectAnswerSubmission(
+  slide: SelectAnswerSlide,
+  rawChoiceIds: unknown,
+): ValidationResult<OptionId[]> {
+  if (!Array.isArray(rawChoiceIds) || rawChoiceIds.length === 0) {
+    return fail('INVALID_CHOICE', 'Select at least one option', 'choiceIds');
+  }
+  const maxAllowed = slide.settings.allowMultipleSelection ? slide.options.length : 1;
+  if (rawChoiceIds.length > maxAllowed) {
+    return fail('TOO_MANY_CHOICES', `Select at most ${maxAllowed} option(s)`, 'choiceIds');
+  }
+  const validIds = new Set(slide.options.map((o) => o.id));
+  const unique: OptionId[] = [];
+  const seen = new Set<string>();
+  for (const id of rawChoiceIds) {
+    if (typeof id !== 'string' || !validIds.has(id)) {
+      return fail('INVALID_CHOICE', 'Selected option does not exist', 'choiceIds');
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  return { ok: true, value: unique };
+}
+
+export function validateTypeAnswerSubmission(
+  slide: TypeAnswerSlide,
+  rawText: unknown,
+): ValidationResult<string> {
+  if (typeof rawText !== 'string') {
+    return fail('TEXT_EMPTY', 'Enter your answer', 'text');
+  }
+  const res = normalizeText(rawText, slide.settings.maxLength);
+  if (!res.ok) {
+    return fail(
+      res.code,
+      res.code === 'TEXT_EMPTY'
+        ? 'Answer cannot be empty'
+        : `Answer must be at most ${slide.settings.maxLength} characters`,
+      'text',
+    );
+  }
+  return { ok: true, value: res.text };
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

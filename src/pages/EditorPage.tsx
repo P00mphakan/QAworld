@@ -23,14 +23,12 @@ import type {
   DeckId,
   DeckResultsSummaryResponse,
   DeckSummary,
-  MultipleChoiceAggregate,
   ServerInfoResponse,
   Slide,
   SlideAggregate,
   SlideId,
   SlideType,
   ThemeId,
-  WordCloudAggregate,
 } from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
@@ -80,6 +78,7 @@ export default function EditorPage() {
   const [previewSampleOverride, setPreviewSampleOverride] = useState<boolean | null>(null);
   const [previewAsPresented, setPreviewAsPresented] = useState(false);
   const [singleColorMc, setSingleColorMc] = useState(false);
+  const [showPinHeatmap, setShowPinHeatmap] = useState(false);
   const [resultsSummary, setResultsSummary] = useState<DeckResultsSummaryResponse | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [toast, setToast] = useState<ToastItem | null>(null);
@@ -365,21 +364,27 @@ export default function EditorPage() {
           ...prev,
           slides: prev.slides.map((s) => {
             if (s.id !== slideId) return s;
-            if (s.type === 'wordcloud') {
+            const baseUpdate = {
+              ...(patch.question !== undefined ? { question: patch.question } : {}),
+              ...(patch.description !== undefined ? { description: patch.description } : {}),
+            };
+            if (s.type === 'multiple_choice' || s.type === 'select_answer') {
               return {
                 ...s,
-                ...(patch.question !== undefined ? { question: patch.question } : {}),
-                ...(patch.description !== undefined ? { description: patch.description } : {}),
-                settings: patch.settings ? { ...s.settings, ...patch.settings } : s.settings,
-              };
+                ...baseUpdate,
+                ...(patch.options !== undefined ? { options: patch.options } : {}),
+                settings: patch.settings
+                  ? ({ ...s.settings, ...patch.settings } as typeof s.settings)
+                  : s.settings,
+              } as Slide;
             }
             return {
               ...s,
-              ...(patch.question !== undefined ? { question: patch.question } : {}),
-              ...(patch.description !== undefined ? { description: patch.description } : {}),
-              ...(patch.options !== undefined ? { options: patch.options } : {}),
-              settings: patch.settings ? { ...s.settings, ...patch.settings } : s.settings,
-            };
+              ...baseUpdate,
+              settings: patch.settings
+                ? ({ ...s.settings, ...patch.settings } as typeof s.settings)
+                : s.settings,
+            } as Slide;
           }),
         };
       });
@@ -596,19 +601,32 @@ export default function EditorPage() {
 
   const baseUrl = resolveJoinBaseUrl(serverInfo);
   const joinUrl = buildJoinUrl(baseUrl, deck.roomCode);
+  const getAggCount = (agg?: SlideAggregate): number => {
+    if (!agg) return 0;
+    switch (agg.type) {
+      case 'wordcloud':
+      case 'open_ended':
+      case 'type_answer':
+        return agg.totalEntries;
+      case 'multiple_choice':
+      case 'select_answer':
+        return agg.respondents;
+      case 'qa':
+        return agg.totalQuestions;
+      case 'pin_on_image':
+        return agg.totalPins;
+    }
+  };
+
   const selectedAgg = selectedSlide ? aggregates[selectedSlide.id] : undefined;
-  const selectedCount = selectedSlide
-    ? selectedSlide.type === 'wordcloud'
-      ? ((selectedAgg as WordCloudAggregate | undefined)?.totalEntries ?? 0)
-      : ((selectedAgg as MultipleChoiceAggregate | undefined)?.respondents ?? 0)
-    : 0;
+  const selectedCount = getAggCount(selectedAgg);
   const showSample =
     previewSampleOverride !== null ? previewSampleOverride : selectedCount === 0;
 
-  const totalResponsesAcrossDeck = Object.values(aggregates).reduce((acc, agg) => {
-    if (agg.type === 'wordcloud') return acc + agg.totalEntries;
-    return acc + agg.respondents;
-  }, 0);
+  const totalResponsesAcrossDeck = Object.values(aggregates).reduce(
+    (acc, agg) => acc + getAggCount(agg),
+    0,
+  );
 
   return (
     <>
@@ -977,9 +995,13 @@ export default function EditorPage() {
                       showSample={showSample}
                       showNamesInFeed={deck.settings.showNamesInFeed}
                       singleColorMc={singleColorMc}
+                      showPinHeatmap={showPinHeatmap}
                       titleInputRef={titleInputRef}
                       onQuestionChange={(q) =>
                         scheduleSlidePatch(selectedSlide.id, { question: q })
+                      }
+                      onAggregateUpdated={(agg) =>
+                        setAggregates((prev) => ({ ...prev, [agg.slideId]: agg }))
                       }
                       joinBar={
                         previewAsPresented ? (
@@ -1063,6 +1085,8 @@ export default function EditorPage() {
                   onlineParticipants={onlineParticipants}
                   singleColorMc={singleColorMc}
                   onToggleSingleColorMc={setSingleColorMc}
+                  showPinHeatmap={showPinHeatmap}
+                  onTogglePinHeatmap={setShowPinHeatmap}
                   onUpdateSlide={(patch) => scheduleSlidePatch(selectedSlide.id, patch)}
                   onChangeSlideType={(t) => void handleChangeSlideType(t)}
                   onUpdateDeckSettings={(patch) => scheduleDeckPatch({ settings: patch })}

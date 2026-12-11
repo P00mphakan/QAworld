@@ -15,7 +15,14 @@ export type UserId = string;
 /** Exactly 6 ASCII digits, e.g. "123456" (displayed "123 456"). */
 export type RoomCode = string;
 
-export type SlideType = 'wordcloud' | 'multiple_choice';
+export type SlideType =
+  | 'wordcloud'
+  | 'multiple_choice'
+  | 'open_ended'
+  | 'qa'
+  | 'pin_on_image'
+  | 'select_answer'
+  | 'type_answer';
 export type ThemeId = 'light' | 'warm' | 'dark';
 export type UiLanguage = 'th' | 'en';
 export type StorageMode = 'redis' | 'memory';
@@ -96,6 +103,9 @@ export interface SessionMeta {
 export interface SlideRuntimeState {
   votingLocked: boolean;
   resultsHidden: boolean;
+  quizStartedAt?: number | null;
+  quizEndsAt?: number | null;
+  answerRevealed?: boolean;
 }
 
 interface BaseSlide {
@@ -147,7 +157,88 @@ export interface MultipleChoiceSlide extends BaseSlide {
   settings: MultipleChoiceSettings;
 }
 
-export type Slide = WordCloudSlide | MultipleChoiceSlide;
+export interface OpenEndedSettings {
+  maxLength: number;
+  allowMultipleSubmissions: boolean;
+  maxSubmissionsPerParticipant: number;
+  layout: 'grid' | 'flow';
+}
+
+export interface OpenEndedSlide extends BaseSlide {
+  type: 'open_ended';
+  settings: OpenEndedSettings;
+}
+
+export interface QaSettings {
+  allowUpvotes: boolean;
+  allowMultipleQuestions: boolean;
+  maxQuestionsPerParticipant: number;
+  showAnsweredFilter: boolean;
+}
+
+export interface QaSlide extends BaseSlide {
+  type: 'qa';
+  settings: QaSettings;
+}
+
+export interface PinPoint {
+  x: number;
+  y: number;
+}
+
+export interface PinTargetZone {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export interface PinOnImageSettings {
+  imageUrl: string;
+  pinsPerParticipant: 1 | 2 | 3;
+  allowChangeAnswer: boolean;
+  targetZone?: PinTargetZone | null;
+  showPinsImmediately: boolean;
+}
+
+export interface PinOnImageSlide extends BaseSlide {
+  type: 'pin_on_image';
+  settings: PinOnImageSettings;
+}
+
+export interface SelectAnswerSettings {
+  timerSeconds: number;
+  fasterGetsMorePoints: boolean;
+  showCorrectAfterClose: boolean;
+  allowMultipleSelection: boolean;
+}
+
+export interface SelectAnswerSlide extends BaseSlide {
+  type: 'select_answer';
+  options: ChoiceOption[];
+  settings: SelectAnswerSettings;
+}
+
+export interface TypeAnswerSettings {
+  acceptedAnswers: string[];
+  caseSensitive: boolean;
+  timerSeconds: number;
+  fasterGetsMorePoints: boolean;
+  maxLength: number;
+}
+
+export interface TypeAnswerSlide extends BaseSlide {
+  type: 'type_answer';
+  settings: TypeAnswerSettings;
+}
+
+export type Slide =
+  | WordCloudSlide
+  | MultipleChoiceSlide
+  | OpenEndedSlide
+  | QaSlide
+  | PinOnImageSlide
+  | SelectAnswerSlide
+  | TypeAnswerSlide;
 
 // ───────────────────────────── Participants & submissions ─────────────────────────────
 export interface Participant {
@@ -177,7 +268,15 @@ export interface SubmissionRecord {
   submittedAt: number;
   choiceIds?: OptionId[];
   words?: WordEntry[];
-  /** MC: id of the earlier answer this record replaced. */
+  /** Open Ended / Q&A / Type Answer text entry. */
+  text?: string;
+  /** Pin on Image normalized 0..100 coordinates. */
+  pins?: PinPoint[];
+  /** Q&A upvote count. */
+  upvotes?: number;
+  /** Q&A presenter answered toggle. */
+  answered?: boolean;
+  /** MC/Pin: id of the earlier answer this record replaced. */
   supersedes?: SubmissionId;
   /** MC: true once a newer answer from the same participant replaced this one. */
   replaced?: boolean;
@@ -218,7 +317,94 @@ export interface WordCloudAggregate {
   updatedAt: number;
 }
 
-export type SlideAggregate = MultipleChoiceAggregate | WordCloudAggregate;
+export interface OpenEndedItem {
+  submissionId: SubmissionId;
+  participantName: string;
+  text: string;
+  submittedAt: number;
+}
+
+export interface OpenEndedAggregate {
+  type: 'open_ended';
+  slideId: SlideId;
+  items: OpenEndedItem[];
+  totalEntries: number;
+  respondents: number;
+  updatedAt: number;
+}
+
+export interface QaItem {
+  submissionId: SubmissionId;
+  participantName: string;
+  text: string;
+  upvotes: number;
+  answered: boolean;
+  submittedAt: number;
+}
+
+export interface QaAggregate {
+  type: 'qa';
+  slideId: SlideId;
+  items: QaItem[];
+  totalQuestions: number;
+  respondents: number;
+  updatedAt: number;
+}
+
+export interface PinAggregateItem {
+  submissionId: SubmissionId;
+  participantName: string;
+  x: number;
+  y: number;
+  inZone?: boolean;
+  submittedAt: number;
+}
+
+export interface PinOnImageAggregate {
+  type: 'pin_on_image';
+  slideId: SlideId;
+  pins: PinAggregateItem[];
+  totalPins: number;
+  inZoneCount: number;
+  respondents: number;
+  updatedAt: number;
+}
+
+export interface SelectAnswerAggregate {
+  type: 'select_answer';
+  slideId: SlideId;
+  counts: Record<OptionId, number>;
+  totalSelections: number;
+  correctCount: number;
+  respondents: number;
+  updatedAt: number;
+}
+
+export interface TypeAnswerCount {
+  key: string;
+  text: string;
+  count: number;
+  isCorrect: boolean;
+}
+
+export interface TypeAnswerAggregate {
+  type: 'type_answer';
+  slideId: SlideId;
+  topAnswers: TypeAnswerCount[];
+  totalEntries: number;
+  correctCount: number;
+  respondents: number;
+  updatedAt: number;
+}
+
+export type SlideAggregate =
+  | MultipleChoiceAggregate
+  | WordCloudAggregate
+  | OpenEndedAggregate
+  | QaAggregate
+  | PinOnImageAggregate
+  | SelectAnswerAggregate
+  | TypeAnswerAggregate;
 
 // ───────────────────────────── Feed & public room state ─────────────────────────────
 export interface FeedItem {
@@ -249,6 +435,60 @@ export type PublicSlide =
       votingLocked: boolean;
       options: Pick<ChoiceOption, 'id' | 'label' | 'color'>[];
       settings: MultipleChoiceSettings;
+    }
+  | {
+      id: SlideId;
+      type: 'open_ended';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      settings: OpenEndedSettings;
+    }
+  | {
+      id: SlideId;
+      type: 'qa';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      settings: QaSettings;
+    }
+  | {
+      id: SlideId;
+      type: 'pin_on_image';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      answerRevealed?: boolean;
+      settings: Omit<PinOnImageSettings, 'targetZone'> & {
+        /** Included only when answerRevealed is true. */
+        targetZone?: PinTargetZone | null;
+      };
+    }
+  | {
+      id: SlideId;
+      type: 'select_answer';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      quizStartedAt?: number | null;
+      quizEndsAt?: number | null;
+      answerRevealed?: boolean;
+      /** isCorrect is omitted until answerRevealed === true. */
+      options: (Pick<ChoiceOption, 'id' | 'label' | 'color'> & { isCorrect?: boolean })[];
+      settings: SelectAnswerSettings;
+    }
+  | {
+      id: SlideId;
+      type: 'type_answer';
+      question: string;
+      description?: string;
+      votingLocked: boolean;
+      quizStartedAt?: number | null;
+      quizEndsAt?: number | null;
+      answerRevealed?: boolean;
+      /** Revealed only when answerRevealed === true. */
+      acceptedAnswers?: string[];
+      settings: Omit<TypeAnswerSettings, 'acceptedAnswers'>;
     };
 
 /** Identical for every caller → edge-cacheable (§19.5). Never contains per-user data. */
@@ -265,6 +505,8 @@ export interface PublicRoomState {
   showResultsOnPhones: boolean;
   /** Present only when showResultsOnPhones && active slide results are not hidden. */
   results?: SlideAggregate;
+  /** Live Q&A items for participant upvoting when active slide is 'qa'. */
+  qaItems?: QaItem[];
 }
 
 // ───────────────────────────── API envelope & errors ─────────────────────────────
@@ -418,7 +660,14 @@ export interface PatchSlideRequest {
   question?: string;
   description?: string;
   options?: ChoiceOption[];
-  settings?: Partial<WordCloudSettings> | Partial<MultipleChoiceSettings>;
+  settings?:
+    | Partial<WordCloudSettings>
+    | Partial<MultipleChoiceSettings>
+    | Partial<OpenEndedSettings>
+    | Partial<QaSettings>
+    | Partial<PinOnImageSettings>
+    | Partial<SelectAnswerSettings>
+    | Partial<TypeAnswerSettings>;
 }
 
 export interface ReorderSlidesRequest {
@@ -428,10 +677,12 @@ export interface ReorderSlidesRequest {
 
 export interface LiveStateRequest {
   activeSlideId?: SlideId;
-  /** Target slide for votingLocked/resultsHidden; defaults to the active slide. */
+  /** Target slide for votingLocked/resultsHidden/quiz actions; defaults to the active slide. */
   slideId?: SlideId;
   votingLocked?: boolean;
   resultsHidden?: boolean;
+  quizAction?: 'start' | 'reveal' | 'reset_timer';
+  answerRevealed?: boolean;
 }
 
 // ───────────────────────────── Participant DTOs ─────────────────────────────
@@ -461,7 +712,64 @@ export interface SubmitWordCloudRequest {
   words: string[];
 }
 
-export type SubmitRequest = SubmitMultipleChoiceRequest | SubmitWordCloudRequest;
+export interface SubmitOpenEndedRequest {
+  slideId: SlideId;
+  clientSubmissionId: string;
+  text: string;
+}
+
+export interface SubmitQaRequest {
+  slideId: SlideId;
+  clientSubmissionId: string;
+  text: string;
+}
+
+export interface SubmitPinOnImageRequest {
+  slideId: SlideId;
+  clientSubmissionId: string;
+  pins: PinPoint[];
+}
+
+export interface SubmitSelectAnswerRequest {
+  slideId: SlideId;
+  clientSubmissionId: string;
+  choiceIds: OptionId[];
+}
+
+export interface SubmitTypeAnswerRequest {
+  slideId: SlideId;
+  clientSubmissionId: string;
+  text: string;
+}
+
+export type SubmitRequest =
+  | SubmitMultipleChoiceRequest
+  | SubmitWordCloudRequest
+  | SubmitOpenEndedRequest
+  | SubmitQaRequest
+  | SubmitPinOnImageRequest
+  | SubmitSelectAnswerRequest
+  | SubmitTypeAnswerRequest;
+
+export interface QaUpvoteRequest {
+  slideId: SlideId;
+  submissionId: SubmissionId;
+}
+
+export interface QaUpvoteResponse {
+  ok: true;
+  submissionId: SubmissionId;
+  upvotes: number;
+  upvoted: boolean;
+}
+
+export interface QaMarkAnsweredRequest {
+  answered: boolean;
+}
+
+export interface TypeAnswerApproveRequest {
+  answerText: string;
+}
 
 export interface SubmitResponse {
   ok: true;
@@ -472,8 +780,13 @@ export interface SubmitResponse {
   skipped?: string[];
   /** Submissions still allowed for this participant on this slide. */
   remaining: number;
-  /** MC: the participant's current selection. */
+  /** MC / Select Answer: the participant's current selection. */
   choiceIds?: OptionId[];
+  /** Pin on Image: normalized pins saved. */
+  pins?: PinPoint[];
+  /** Quiz slides (when answer already revealed or scored). */
+  isCorrect?: boolean;
+  points?: number;
 }
 
 export interface MySlideStatus {

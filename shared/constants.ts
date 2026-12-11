@@ -6,7 +6,12 @@
 import type {
   DeckSettings,
   MultipleChoiceSettings,
+  OpenEndedSettings,
+  PinOnImageSettings,
+  QaSettings,
+  SelectAnswerSettings,
   SlideRuntimeState,
+  TypeAnswerSettings,
   WordCloudSettings,
 } from './types.js';
 
@@ -35,6 +40,33 @@ export const LIMITS = {
   wcMaxDistinctKeys: 20_000,
   wcTooltipNamesMax: 50,
 
+  // Open Ended & Q&A
+  openEndedMaxLenMin: 50,
+  openEndedMaxLenMax: 500,
+  openEndedDefaultMaxLen: 250,
+  openEndedMaxSubmissionsMax: 10,
+  openEndedItemsMax: 200,
+  qaMaxLen: 280,
+  qaMaxQuestionsMax: 10,
+  qaItemsMax: 200,
+
+  // Pin on Image
+  pinMaxImageDataUrlBytes: 380 * 1024,
+  pinMaxPerParticipant: 3,
+  pinZoneMinRadius: 2,
+  pinZoneMaxRadius: 50,
+
+  // Quiz: Select Answer & Type Answer
+  selectAnswerOptionsMin: 2,
+  selectAnswerOptionsMax: 6,
+  quizTimerMinSeconds: 5,
+  quizTimerMaxSeconds: 120,
+  quizDefaultTimerSeconds: 20,
+  typeAnswerMaxLengthMin: 1,
+  typeAnswerMaxLengthMax: 80,
+  typeAnswerDefaultMaxLen: 50,
+  typeAnswerMaxAccepted: 20,
+
   // Participant & payload bounds
   roomCodeLength: 6,
   nameMin: 1,
@@ -42,7 +74,7 @@ export const LIMITS = {
   /** UTF-16 cap evaluated before NFC + grapheme segmentation. */
   rawTextMaxUtf16: 200,
   participantBodyMaxBytes: 2 * 1024,
-  adminBodyMaxBytes: 256 * 1024,
+  adminBodyMaxBytes: 512 * 1024,
   maxParticipantsPerSession: 20_000,
   maxSubmissionsPerSession: 1_000_000,
   idempotencyWindow: 16,
@@ -103,6 +135,43 @@ export const DEFAULT_MC_SETTINGS: Readonly<MultipleChoiceSettings> = {
   maxSelections: 1,
   allowChangeAnswer: true,
   showPercentages: false,
+};
+
+export const DEFAULT_OPEN_ENDED_SETTINGS: Readonly<OpenEndedSettings> = {
+  maxLength: LIMITS.openEndedDefaultMaxLen,
+  allowMultipleSubmissions: true,
+  maxSubmissionsPerParticipant: 3,
+  layout: 'grid',
+};
+
+export const DEFAULT_QA_SETTINGS: Readonly<QaSettings> = {
+  allowUpvotes: true,
+  allowMultipleQuestions: true,
+  maxQuestionsPerParticipant: 5,
+  showAnsweredFilter: true,
+};
+
+export const DEFAULT_PIN_ON_IMAGE_SETTINGS: Readonly<PinOnImageSettings> = {
+  imageUrl: '',
+  pinsPerParticipant: 1,
+  allowChangeAnswer: true,
+  targetZone: null,
+  showPinsImmediately: true,
+};
+
+export const DEFAULT_SELECT_ANSWER_SETTINGS: Readonly<SelectAnswerSettings> = {
+  timerSeconds: LIMITS.quizDefaultTimerSeconds,
+  fasterGetsMorePoints: true,
+  showCorrectAfterClose: true,
+  allowMultipleSelection: false,
+};
+
+export const DEFAULT_TYPE_ANSWER_SETTINGS: Readonly<TypeAnswerSettings> = {
+  acceptedAnswers: [''],
+  caseSensitive: false,
+  timerSeconds: LIMITS.quizDefaultTimerSeconds,
+  fasterGetsMorePoints: true,
+  maxLength: LIMITS.typeAnswerDefaultMaxLen,
 };
 
 export const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';

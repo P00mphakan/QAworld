@@ -24,6 +24,9 @@ import type {
   PatchDeckRequest,
   PatchSlideRequest,
   ProjectLogsResponse,
+  QaMarkAnsweredRequest,
+  QaUpvoteRequest,
+  QaUpvoteResponse,
   ReorderSlidesRequest,
   ResultsResponse,
   RoomCode,
@@ -31,11 +34,13 @@ import type {
   ServerInfoResponse,
   SessionMeta,
   Slide,
+  SlideAggregate,
   SlideId,
   SubmissionId,
   SubmissionRecord,
   SubmitRequest,
   SubmitResponse,
+  TypeAnswerApproveRequest,
   UserAccount,
   UserId,
   UserSearchResponse,
@@ -333,6 +338,33 @@ export const api = {
       body: JSON.stringify({ count }),
     });
   },
+  qaMarkAnswered(
+    deckId: DeckId,
+    slideId: SlideId,
+    submissionId: SubmissionId,
+    body: QaMarkAnsweredRequest,
+  ): Promise<{ ok: true; aggregate: SlideAggregate }> {
+    return request(
+      `/api/decks/${encodeURIComponent(deckId)}/slides/${encodeURIComponent(slideId)}/qa/${encodeURIComponent(submissionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    );
+  },
+  approveTypeAnswer(
+    deckId: DeckId,
+    slideId: SlideId,
+    body: TypeAnswerApproveRequest,
+  ): Promise<{ ok: true; deck: Deck; aggregate: SlideAggregate }> {
+    return request(
+      `/api/decks/${encodeURIComponent(deckId)}/slides/${encodeURIComponent(slideId)}/type-answer/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  },
   listSessions(deckId: DeckId): Promise<{ ok: true; sessions: SessionMeta[]; activeSessionId: string }> {
     return request(`/api/decks/${encodeURIComponent(deckId)}/sessions`);
   },
@@ -361,6 +393,13 @@ export const api = {
   },
   submitResponse(code: RoomCode, token: string, body: SubmitRequest): Promise<SubmitResponse> {
     return request(`/api/sessions/${encodeURIComponent(code)}/responses`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify(body),
+    });
+  },
+  qaUpvote(code: RoomCode, token: string, body: QaUpvoteRequest): Promise<QaUpvoteResponse> {
+    return request(`/api/sessions/:code/qa/upvote`.replace(':code', encodeURIComponent(code)), {
       method: 'POST',
       token,
       body: JSON.stringify(body),
