@@ -443,15 +443,15 @@ export default function PresentPage() {
     <div
       className="w-full flex items-center justify-between"
       style={{
-        height: 'calc(72 * var(--u))',
+        height: 'calc(58 * var(--u))',
         backgroundColor: 'var(--stage-joinbar-bg)',
-        paddingInline: 'calc(48 * var(--u))',
+        paddingInline: 'calc(44 * var(--u))',
         borderBottom: '1px solid var(--stage-border)',
       }}
     >
       <div
-        className="flex items-center truncate"
-        style={{ fontSize: 'calc(30 * var(--u))', lineHeight: 1.4, gap: 'calc(12 * var(--u))' }}
+        className="flex items-baseline truncate"
+        style={{ fontSize: 'calc(21 * var(--u))', lineHeight: 1.4, gap: 'calc(10 * var(--u))' }}
       >
         <span style={{ color: 'var(--stage-ink-2)' }}>เข้าร่วมที่</span>
         <span className="font-semibold" style={{ color: 'var(--stage-ink)' }}>
@@ -465,6 +465,8 @@ export default function PresentPage() {
           className="font-extrabold tabular-nums"
           style={{
             color: 'var(--stage-accent)',
+            fontSize: 'calc(30 * var(--u))',
+            lineHeight: 1.15,
             letterSpacing: '0.06em',
             fontFamily: 'var(--font-num)',
           }}
@@ -473,27 +475,27 @@ export default function PresentPage() {
         </span>
       </div>
 
-      <div className="flex items-center shrink-0" style={{ gap: 'calc(24 * var(--u))' }}>
+      <div className="flex items-center shrink-0" style={{ gap: 'calc(18 * var(--u))' }}>
         <div
           className="inline-flex items-center rounded-full font-semibold tabular-nums"
           style={{
             backgroundColor: 'var(--stage-surface)',
             border: '1px solid var(--stage-border)',
             color: 'var(--stage-ink)',
-            fontSize: 'calc(22 * var(--u))',
-            padding: 'calc(6 * var(--u)) calc(18 * var(--u))',
-            gap: 'calc(10 * var(--u))',
+            fontSize: 'calc(17 * var(--u))',
+            padding: 'calc(4 * var(--u)) calc(14 * var(--u))',
+            gap: 'calc(8 * var(--u))',
           }}
         >
           <span
             className="rounded-full bg-[var(--ml-success)] animate-ml-pulse-soft"
-            style={{ width: 'calc(10 * var(--u))', height: 'calc(10 * var(--u))' }}
+            style={{ width: 'calc(8 * var(--u))', height: 'calc(8 * var(--u))' }}
             aria-hidden="true"
           />
           <span>{formatCount(onlineParticipants)} ออนไลน์</span>
         </div>
 
-        <BrandLogo size="calc(40 * var(--u))" stageThemed />
+        <BrandLogo size="calc(30 * var(--u))" stageThemed />
       </div>
     </div>
   );
@@ -596,6 +598,19 @@ export default function PresentPage() {
         onChangeTheme={(t) => void changeTheme(t)}
         onResetCurrentSlide={() => setResetDialogOpen(true)}
         onBackToEditor={() => navigate(`/edit/${deck.id}`)}
+        onEndPresentation={() => {
+          void (async () => {
+            try {
+              await api.liveStop(deck.id);
+            } catch {
+              // ignore network errors so presenter can always exit
+            }
+            if (document.fullscreenElement) {
+              await document.exitFullscreen().catch(() => {});
+            }
+            navigate('/');
+          })();
+        }}
         onToggleShortcutsDisabled={() => {
           const next = !shortcutsDisabled;
           setShortcutsDisabled(next);

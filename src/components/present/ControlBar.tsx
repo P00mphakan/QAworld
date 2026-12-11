@@ -14,6 +14,7 @@ import {
   Edit3,
   Keyboard,
   RotateCcw,
+  Square,
 } from 'lucide-react';
 import type { Slide, SlideId, ThemeId } from '../../../shared/types.js';
 
@@ -40,6 +41,7 @@ interface ControlBarProps {
   onChangeTheme: (theme: ThemeId) => void;
   onResetCurrentSlide: () => void;
   onBackToEditor: () => void;
+  onEndPresentation: () => void;
   onToggleShortcutsDisabled: () => void;
   onOpenHelp: () => void;
   onInteract: () => void;
@@ -68,6 +70,7 @@ export function ControlBar({
   onChangeTheme,
   onResetCurrentSlide,
   onBackToEditor,
+  onEndPresentation,
   onToggleShortcutsDisabled,
   onOpenHelp,
   onInteract,
@@ -195,6 +198,19 @@ export function ControlBar({
           >
             <Edit3 className="w-4 h-4" aria-hidden="true" />
             กลับไปแก้ไข (Editor)
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMoreOpen(false);
+              onEndPresentation();
+            }}
+            className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2 cursor-pointer text-[var(--ml-danger)] font-semibold ${hoverBtn}`}
+          >
+            <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+            จบการนำเสนอ (กลับหน้า Home)
           </button>
 
           <button
@@ -361,6 +377,18 @@ export function ControlBar({
           className={`w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer ${hoverBtn}`}
         >
           <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        <span className={`w-px h-5 mx-1 ${isDark ? 'bg-[#2A2E4A]' : 'bg-[var(--ml-divider)]'}`} aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={onEndPresentation}
+          title="จบการนำเสนอและกลับไปหน้า Home"
+          className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold bg-[var(--ml-danger-soft)] text-[var(--ml-danger)] hover:bg-[var(--ml-danger)] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+          <span>จบการนำเสนอ</span>
         </button>
       </div>
     </div>

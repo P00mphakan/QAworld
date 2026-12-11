@@ -31,7 +31,7 @@ export const LIMITS = {
   wcMaxWordLength: 25,
   wcMaxSubmissionsMin: 1,
   wcMaxSubmissionsMax: 20,
-  wcTopN: 100,
+  wcTopN: 300,
   wcMaxDistinctKeys: 20_000,
   wcTooltipNamesMax: 50,
 

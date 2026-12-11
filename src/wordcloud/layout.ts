@@ -80,12 +80,16 @@ class SpatialHash {
 }
 
 function quantizeSize(s: number): number {
-  return Math.max(24, Math.round(s / 2) * 2);
+  return Math.max(10, Math.round(s));
 }
 
 /**
  * Deterministic horizontal-only Archimedean spiral Word Cloud layout inside a WxH stage region
  * (typically inside the 1920x1080 reference coordinate system).
+ *
+ * - Highest-frequency word is always placed largest at the exact center.
+ * - Ranks 2, 3, 4, 5... progressively step down in size by frequency & rank.
+ * - Progressively shrinks font scale until ALL words fit on screen without dropping any.
  */
 export function layoutWordCloud(
   words: readonly WordCount[],
@@ -102,30 +106,39 @@ export function layoutWordCloud(
     return { placed: [], droppedCount: 0 };
   }
 
-  const capped = words.slice(0, LIMITS.wcTopN);
-  const cMax = capped[0]!.count;
-  const cMin = capped[capped.length - 1]!.count;
+  const sorted = [...words]
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    })
+    .slice(0, LIMITS.wcTopN);
+
+  const cMax = sorted[0]!.count;
+  const cMin = sorted[sorted.length - 1]!.count;
   const span = Math.max(1, cMax - cMin);
 
-  // Base min/max font sizes from UX spec (28u .. 168u on 1080u height)
-  const baseMinF = Math.max(28, Math.round(H * 0.038));
-  let baseMaxF = Math.min(168, Math.round(H * 0.23));
-  if (capped.length > 60) {
-    baseMaxF = Math.round(baseMaxF * 0.8);
-  }
+  // Base min/max font sizes on 1080u stage height; starts smaller when word count is already large
+  const countDampen =
+    sorted.length <= 12
+      ? 1
+      : sorted.length <= 30
+        ? 0.84
+        : sorted.length <= 60
+          ? 0.68
+          : sorted.length <= 120
+            ? 0.52
+            : 0.38;
 
-  // Ensure the longest or top word fits horizontally within 88% of width
-  const topWord = capped[0]!;
+  const baseMinF = Math.max(16, Math.round(H * 0.036 * countDampen));
+  let baseMaxF = Math.min(168, Math.round(H * 0.22 * countDampen));
+
+  // Ensure the #1 word fits comfortably horizontally within 78% of width
+  const topWord = sorted[0]!;
   const probeBox = measureWord(topWord.text, 100, 700);
   if (probeBox.w > 0) {
-    const maxAllowedByWidth = Math.floor((W * 0.88 * 100) / probeBox.w);
-    baseMaxF = Math.min(baseMaxF, Math.max(baseMinF + 6, maxAllowedByWidth));
+    const maxAllowedByWidth = Math.floor((W * 0.78 * 100) / probeBox.w);
+    baseMaxF = Math.min(baseMaxF, Math.max(baseMinF + 8, maxAllowedByWidth));
   }
-
-  const sorted = [...capped].sort((a, b) => {
-    if (b.count !== a.count) return b.count - a.count;
-    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
-  });
 
   const cxStage = W / 2;
   const cyStage = H / 2;
@@ -135,51 +148,81 @@ export function layoutWordCloud(
   let scale = 1;
   let bestPlaced: PlacedWord[] = [];
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  // Adaptive shrink loop: keep shrinking font sizes until 100% of words fit on screen
+  for (let attempt = 0; attempt < 16; attempt++) {
     const grid = new SpatialHash();
     const placed: PlacedWord[] = [];
-    let top30Missed = false;
+    let anyMissed = false;
 
     for (let i = 0; i < sorted.length; i++) {
       const item = sorted[i]!;
       const isTop = item.key === topKey && !pastel;
-      const weight = isTop ? 700 : 600;
-      const ratio = cMax === cMin ? (i === 0 ? 1 : Math.max(0.2, 1 - i * 0.08)) : (item.count - cMin) / span;
-      const rawSize = (baseMinF + (baseMaxF - baseMinF) * Math.sqrt(ratio)) * scale;
-      const size = quantizeSize(rawSize);
+      const weight = isTop ? 700 : i < 5 ? 600 : 500;
 
-      const m = measureWord(item.text, size, weight);
-      const padH = Math.ceil(size * 0.16);
-      const padV = Math.ceil(size * 0.12);
+      // Frequency ratio + progressive rank step-down for Ranks 1 -> 2 -> 3 -> 4 -> 5 -> rest
+      let weightFactor: number;
+      if (cMax === cMin) {
+        // All counts equal: gentle, balanced sizes (Rank 1 slightly larger at center)
+        weightFactor = i === 0 ? 0.65 : Math.max(0.22, 0.55 - Math.min(i, 12) * 0.025);
+      } else {
+        const freqRatio = (item.count - cMin) / span; // 1.0 for #1, 0.0 for lowest
+        const rankTaper = i === 0 ? 1.0 : Math.max(0.45, Math.pow(0.91, Math.min(i, 6)));
+        weightFactor = Math.pow(freqRatio, 0.75) * rankTaper;
+      }
+
+      let rawSize = (baseMinF + (baseMaxF - baseMinF) * weightFactor) * scale;
+      let size = quantizeSize(rawSize);
+
+      // Clamp any very long word so it never exceeds 92% of stage width
+      let m = measureWord(item.text, size, weight);
+      if (m.w > W * 0.9) {
+        size = quantizeSize((size * (W * 0.88)) / m.w);
+        m = measureWord(item.text, size, weight);
+      }
+
+      const padH = Math.max(4, Math.ceil(size * 0.14));
+      const padV = Math.max(3, Math.ceil(size * 0.1));
       const w = m.w + padH * 2;
       const h = m.h + padV * 2;
 
       if (w > W || h > H) {
-        if (i < 30) top30Missed = true;
-        continue;
+        anyMissed = true;
+        break;
       }
 
       let placedRect: Rect | null = null;
 
-      // Try previous center first for visual stability
-      const prev = prevPositions?.get(item.key);
-      if (prev) {
-        const rx = Math.round(prev.cx - w / 2);
-        const ry = Math.round(prev.cy - h / 2);
+      // #1 word (highest frequency) is ALWAYS centered first
+      if (i === 0) {
+        const rx = Math.round(cxStage - w / 2);
+        const ry = Math.round(cyStage - h / 2);
         if (rx >= 0 && ry >= 0 && rx + w <= W && ry + h <= H) {
-          const candidate: Rect = { x: rx, y: ry, w, h };
-          if (!grid.collides(candidate)) {
-            placedRect = candidate;
+          placedRect = { x: rx, y: ry, w, h };
+        }
+      }
+
+      // For other words on the first attempt, try previous center for smooth transitions
+      if (!placedRect && attempt === 0 && i > 0) {
+        const prev = prevPositions?.get(item.key);
+        if (prev) {
+          const rx = Math.round(prev.cx - w / 2);
+          const ry = Math.round(prev.cy - h / 2);
+          if (rx >= 0 && ry >= 0 && rx + w <= W && ry + h <= H) {
+            const candidate: Rect = { x: rx, y: ry, w, h };
+            if (!grid.collides(candidate)) {
+              placedRect = candidate;
+            }
           }
         }
       }
 
-      // Archimedean spiral center-out
+      // Tight Archimedean spiral center-out
       if (!placedRect) {
-        const startTheta = (i * 0.7) % (Math.PI * 2);
-        for (let step = 0; step < 2000; step++) {
-          const theta = startTheta + step * 0.35;
-          const r = 4 * step * 0.35;
+        const startTheta = (i * 0.85) % (Math.PI * 2);
+        const radiusStep = Math.max(1.8, Math.min(4, size * 0.08));
+        for (let step = 0; step < 3000; step++) {
+          const theta = startTheta + step * 0.32;
+          const r = radiusStep * step * 0.32;
           const x = Math.round(cxStage + r * Math.cos(theta) * aspect - w / 2);
           const y = Math.round(cyStage + r * Math.sin(theta) - h / 2);
           if (x < 0 || y < 0 || x + w > W || y + h > H) {
@@ -211,14 +254,17 @@ export function layoutWordCloud(
           baselineY,
           color: getWordColor(item.key, theme, { pastel, isTop }),
         });
-      } else if (i < 30) {
-        top30Missed = true;
+      } else {
+        anyMissed = true;
+        break;
       }
     }
 
-    bestPlaced = placed;
-    if (!top30Missed) break;
-    scale *= 0.88;
+    if (placed.length >= bestPlaced.length) {
+      bestPlaced = placed;
+    }
+    if (!anyMissed) break;
+    scale *= 0.84;
   }
 
   return {
