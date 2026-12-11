@@ -334,7 +334,7 @@ export default function AuthPage() {
                 type="text"
                 minLength={LIMITS.usernameMin}
                 maxLength={LIMITS.usernameMax}
-                pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]"
+                pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{1,22}[a-zA-Z0-9]"
                 autoComplete="username"
                 placeholder="เช่น dentcmu2026"
                 aria-describedby="signup-username-error"
