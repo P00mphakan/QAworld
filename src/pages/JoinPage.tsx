@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { User, AlertTriangle } from 'lucide-react';
+import { POLL_INTERVALS } from '../../shared/constants.js';
+import { parseRoomCode } from '../../shared/roomCode.js';
+import type {
+  OptionId,
+  PublicRoomState,
+  RoomCode,
+  SlideId,
+} from '../../shared/types.js';
+import { api, ApiError } from '../lib/api.js';
+import { uuidv4 } from '../lib/id.js';
+import { isLoopbackHost } from '../lib/serverInfo.js';
+import {
+  clearRoomIdentity,
+  getLocalSlideSubmission,
+  getRoomIdentity,
+  getSavedName,
+  setLocalSlideSubmission,
+  setRoomIdentity,
+  type RoomIdentity,
+} from '../lib/storage.js';
+import { BrandLogo } from '../components/ui/BrandLogo.js';
+import { NativeDialog } from '../components/ui/NativeDialog.js';
+import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
+import { CodeForm } from '../components/participant/CodeForm.js';
+import { NameForm } from '../components/participant/NameForm.js';
+import { WordCloudForm } from '../components/participant/WordCloudForm.js';
+import { ChoiceCards } from '../components/participant/ChoiceCards.js';
+import { LockedView, SubmittedView, WaitingView } from '../components/participant/StatusViews.js';
+
+function isLocalNetworkHost(): boolean {
+  const h = window.location.hostname;
+  return (
+    isLoopbackHost(h) ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
+}
+
+export default function JoinPage() {
+  const { code: rawParamCode } = useParams<{ code?: string }>();
+  const navigate = useNavigate();
+  const parsedParamCode = rawParamCode ? parseRoomCode(rawParamCode) : null;
+
+  const [room, setRoom] = useState<PublicRoomState | null>(null);
+  const [identity, setIdentity] = useState<RoomIdentity | null>(() =>
+    parsedParamCode ? getRoomIdentity(parsedParamCode) : null,
+  );
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const [loadingRoom, setLoadingRoom] = useState<boolean>(Boolean(parsedParamCode));
+  const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [connStatus, setConnStatus] = useState<'online' | 'reconnecting' | 'offline'>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online',
+  );
+  const [editingAnswer, setEditingAnswer] = useState(true);
+  const [submittedState, setSubmittedState] = useState<{
+    count: number;
+    preview: string;
+    choiceIds?: OptionId[];
+  } | null>(null);
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const [toast, setToast] = useState<ToastItem | null>(null);
+
+  const prevSlideIdRef = useRef<SlideId | null>(null);
+  const roomVersionRef = useRef<number>(-1);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const autoJoinedRef = useRef<string | null>(null);
+
+  const activeCode: RoomCode | null = parsedParamCode;
+
+  const applyRoomUpdate = useCallback(
+    (nextRoom: PublicRoomState) => {
+      if (nextRoom.v < roomVersionRef.current) {
+        return;
+      }
+      roomVersionRef.current = nextRoom.v;
+      setRoom(nextRoom);
+      setRoomError(null);
+      setConnStatus(navigator.onLine ? 'online' : 'offline');
+
+      const nextSlideId = nextRoom.slide?.id ?? null;
+      if (prevSlideIdRef.current !== null && prevSlideIdRef.current !== nextSlideId && nextSlideId !== null) {
+        setToast({
+          id: String(Date.now()),
+          message: 'ผู้นำเสนอเปลี่ยนคำถามแล้ว',
+          tone: 'info',
+          durationMs: 3000,
+        });
+      }
+
+      if (prevSlideIdRef.current !== nextSlideId) {
+        prevSlideIdRef.current = nextSlideId;
+        setSubmitError(null);
+        if (nextSlideId && activeCode) {
+          const local = getLocalSlideSubmission(activeCode, nextSlideId);
+          if (local && local.count > 0) {
+            setSubmittedState({
+              count: local.count,
+              preview: local.lastAnswerText ?? '',
+              choiceIds: local.choiceIds,
+            });
+            setEditingAnswer(false);
+          } else {
+            setSubmittedState(null);
+            setEditingAnswer(true);
+          }
+        } else {
+          setSubmittedState(null);
+          setEditingAnswer(true);
+        }
+      }
+    },
+    [activeCode],
+  );
+
+  const fetchRoomStateOnce = useCallback(
+    async (code: RoomCode) => {
+      pollAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      pollAbortRef.current = ctrl;
+      try {
+        const res = await api.getRoomState(code, ctrl.signal);
+        applyRoomUpdate(res.room);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (err instanceof ApiError && err.code === 'ROOM_NOT_FOUND') {
+          setRoom(null);
+          setRoomError('ไม่พบห้องรหัสนี้ ลองตรวจสอบอีกครั้ง');
+          return;
+        }
+        setConnStatus(navigator.onLine ? 'reconnecting' : 'offline');
+      } finally {
+        setLoadingRoom(false);
+      }
+    },
+    [applyRoomUpdate],
+  );
+
+  // Sync identity + auto-join when saved name exists
+  useEffect(() => {
+    roomVersionRef.current = -1;
+    prevSlideIdRef.current = null;
+    setRoom(null);
+    setRoomError(null);
+    setSubmitError(null);
+    setJoinError(null);
+
+    if (!activeCode) {
+      setLoadingRoom(false);
+      setIdentity(null);
+      if (rawParamCode) {
+        setRoomError('รหัสต้องเป็นตัวเลข 6 หลัก');
+      }
+      return;
+    }
+
+    setLoadingRoom(true);
+    const stored = getRoomIdentity(activeCode);
+    setIdentity(stored);
+    void fetchRoomStateOnce(activeCode);
+  }, [activeCode, rawParamCode, fetchRoomStateOnce]);
+
+  // Auto-join if device already has a saved name (or stored room identity) once room is confirmed
+  useEffect(() => {
+    if (!activeCode || !room) return;
+    if (identity) return;
+    const savedName = getSavedName().trim();
+    if (!savedName) return;
+    if (autoJoinedRef.current === activeCode) return;
+
+    autoJoinedRef.current = activeCode;
+    void api
+      .joinRoom(activeCode, { name: savedName })
+      .then((res) => {
+        const nextId: RoomIdentity = {
+          participantId: res.participantId,
+          token: res.token,
+          name: res.name,
+        };
+        setRoomIdentity(activeCode, nextId);
+        setIdentity(nextId);
+        applyRoomUpdate(res.room);
+      })
+      .catch(() => {
+        // Fall back to NameForm silently
+      });
+  }, [activeCode, room, identity, applyRoomUpdate]);
+
+  // Audience polling (§19.5): 1s locally, 2s ± 500ms jitter on Vercel; pause when hidden; immediate on focus/online
+  useEffect(() => {
+    if (!activeCode) return;
+
+    let timerId: number | null = null;
+    let disposed = false;
+
+    const scheduleNext = () => {
+      if (disposed || document.hidden) return;
+      const isLocal = isLocalNetworkHost();
+      const base = isLocal ? POLL_INTERVALS.audienceLocalMs : POLL_INTERVALS.audienceEdgeMs;
+      const jitter = isLocal
+        ? 0
+        : Math.round((Math.random() * 2 - 1) * POLL_INTERVALS.audienceJitterMs);
+      timerId = window.setTimeout(async () => {
+        await fetchRoomStateOnce(activeCode);
+        scheduleNext();
+      }, Math.max(400, base + jitter));
+    };
+
+    const onWake = () => {
+      if (disposed) return;
+      setConnStatus(navigator.onLine ? 'online' : 'offline');
+      if (!document.hidden) {
+        if (timerId !== null) window.clearTimeout(timerId);
+        void fetchRoomStateOnce(activeCode).then(scheduleNext);
+      }
+    };
+
+    const onOffline = () => setConnStatus('offline');
+
+    if (!document.hidden) {
+      scheduleNext();
+    }
+
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+    window.addEventListener('offline', onOffline);
+
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      pollAbortRef.current?.abort();
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [activeCode, fetchRoomStateOnce]);
+
+  // Presence ping every 60s ± 15s jitter while visible and joined
+  useEffect(() => {
+    if (!activeCode || !identity) return;
+    let timerId: number | null = null;
+    let disposed = false;
+
+    const pingNow = () => {
+      if (disposed || document.hidden || !navigator.onLine) return;
+      void api.ping(activeCode, identity.token).catch(() => {});
+    };
+
+    const schedulePing = () => {
+      if (disposed) return;
+      const jitter = Math.round((Math.random() * 2 - 1) * POLL_INTERVALS.pingJitterMs);
+      timerId = window.setTimeout(() => {
+        pingNow();
+        schedulePing();
+      }, POLL_INTERVALS.pingMs + jitter);
+    };
+
+    pingNow();
+    schedulePing();
+
+    const onVisibility = () => {
+      if (!document.hidden) pingNow();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeCode, identity]);
+
+  // Sync personal status on initial load / slide change when joined
+  useEffect(() => {
+    if (!activeCode || !identity || !room?.slide) return;
+    const slideId = room.slide.id;
+    let cancelled = false;
+
+    void api
+      .getMe(activeCode, identity.token, slideId)
+      .then((me) => {
+        if (cancelled) return;
+        if (me.slideStatus && me.slideStatus.submitted > 0) {
+          const local = getLocalSlideSubmission(activeCode, slideId);
+          setSubmittedState((curr) => ({
+            count: me.slideStatus!.submitted,
+            preview: curr?.preview || local?.lastAnswerText || 'ส่งคำตอบแล้ว',
+            choiceIds: me.slideStatus!.choiceIds ?? curr?.choiceIds,
+          }));
+          setEditingAnswer(false);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && (err.code === 'SESSION_RESET' || err.code === 'TOKEN_INVALID')) {
+          // Re-join cleanly with existing name
+          void api
+            .joinRoom(activeCode, { name: identity.name })
+            .then((res) => {
+              const nextId: RoomIdentity = {
+                participantId: res.participantId,
+                token: res.token,
+                name: res.name,
+              };
+              setRoomIdentity(activeCode, nextId);
+              setIdentity(nextId);
+              applyRoomUpdate(res.room);
+            })
+            .catch(() => {
+              clearRoomIdentity(activeCode);
+              setIdentity(null);
+            });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCode, identity, room?.slide?.id, applyRoomUpdate]);
+
+  const handleJoinWithName = async (name: string) => {
+    if (!activeCode) return;
+    setJoining(true);
+    setJoinError(null);
+    try {
+      const res = await api.joinRoom(activeCode, {
+        name,
+        participantId: identity?.participantId,
+        token: identity?.token,
+      });
+      const nextId: RoomIdentity = {
+        participantId: res.participantId,
+        token: res.token,
+        name: res.name,
+      };
+      setRoomIdentity(activeCode, nextId);
+      setIdentity(nextId);
+      applyRoomUpdate(res.room);
+      setRenameDialogOpen(false);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setJoinError(err.message);
+      } else {
+        setJoinError('ไม่สามารถเข้าร่วมได้ กรุณาลองใหม่');
+      }
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const handleSubmitAnswer = async (
+    payload: { words: string[] } | { choiceIds: OptionId[] },
+  ): Promise<boolean> => {
+    if (!activeCode || !identity || !room?.slide) return false;
+    const slide = room.slide;
+    const clientSubmissionId = uuidv4();
+    setSubmitting(true);
+    setSubmitError(null);
+
+    const attemptSubmit = async (token: string) => {
+      if ('words' in payload) {
+        return api.submitResponse(activeCode, token, {
+          slideId: slide.id,
+          clientSubmissionId,
+          words: payload.words,
+        });
+      }
+      return api.submitResponse(activeCode, token, {
+        slideId: slide.id,
+        clientSubmissionId,
+        choiceIds: payload.choiceIds,
+      });
+    };
+
+    try {
+      let res;
+      try {
+        res = await attemptSubmit(identity.token);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.code === 'SESSION_RESET' || err.code === 'TOKEN_INVALID')
+        ) {
+          const rejoined = await api.joinRoom(activeCode, { name: identity.name });
+          const nextId: RoomIdentity = {
+            participantId: rejoined.participantId,
+            token: rejoined.token,
+            name: rejoined.name,
+          };
+          setRoomIdentity(activeCode, nextId);
+          setIdentity(nextId);
+          res = await attemptSubmit(nextId.token);
+        } else {
+          throw err;
+        }
+      }
+
+      let preview = '';
+      if ('words' in payload) {
+        preview = (res.accepted.length > 0 ? res.accepted : payload.words).join(' · ');
+      } else if (slide.type === 'multiple_choice') {
+        const labelMap = new Map(slide.options.map((o) => [o.id, o.label]));
+        preview = (res.choiceIds ?? payload.choiceIds)
+          .map((id) => labelMap.get(id) ?? '')
+          .filter(Boolean)
+          .join(' · ');
+      }
+
+      const nextCount = (submittedState?.count ?? 0) + 1;
+      setLocalSlideSubmission(activeCode, slide.id, {
+        count: nextCount,
+        lastAnswerText: preview,
+        choiceIds: res.choiceIds,
+      });
+      setSubmittedState({
+        count: nextCount,
+        preview,
+        choiceIds: res.choiceIds,
+      });
+      setEditingAnswer(false);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'SLIDE_NOT_ACTIVE' || err.code === 'VOTING_LOCKED') {
+          void fetchRoomStateOnce(activeCode);
+        }
+        if (err.code === 'RATE_LIMITED') {
+          setSubmitError('มีผู้ใช้ส่งคำตอบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดส่งอีกครั้ง');
+        } else if (err.code === 'DUPLICATE_ENTRY') {
+          setSubmitError('คุณส่งคำนี้ไปแล้ว ลองพิมพ์คำอื่นนะ');
+        } else if (err.code === 'SUBMISSION_LIMIT_REACHED') {
+          setSubmitError('คุณส่งครบจำนวนครั้งที่กำหนดในสไลด์นี้แล้ว');
+          setEditingAnswer(false);
+        } else {
+          setSubmitError(err.message || 'ส่งไม่สำเร็จ ลองอีกครั้ง');
+        }
+      } else {
+        setSubmitError('ส่งไม่สำเร็จ กรุณาลองอีกครั้ง');
+      }
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Screen 1: Code Entry (/join or invalid room code)
+  if (!activeCode || roomError) {
+    return (
+      <div className="min-h-dvh bg-[var(--ml-workspace)] flex flex-col items-center justify-center p-4">
+        <main className="w-full max-w-[440px] rounded-2xl bg-[var(--ml-canvas)] p-6 sm:p-8 shadow-[var(--shadow-1)] space-y-6 animate-mobile-enter">
+          <div className="flex justify-center">
+            <BrandLogo size={30} />
+          </div>
+          <CodeForm
+            initialCode={rawParamCode ?? ''}
+            externalError={roomError}
+            submitting={loadingRoom}
+            onSubmitCode={(code) => {
+              setRoomError(null);
+              navigate(`/join/${code}`);
+            }}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh bg-[var(--ml-workspace)] flex flex-col items-center">
+      <div className="w-full max-w-[480px] min-h-dvh flex flex-col bg-[var(--ml-workspace)]">
+        {/* Shared Mobile Header */}
+        <header className="h-14 shrink-0 px-4 bg-[var(--ml-canvas)] border-b border-[var(--ml-divider)] flex items-center justify-between gap-3">
+          <BrandLogo size={24} />
+          <div className="flex items-center gap-2 min-w-0">
+            {room && (
+              <span className="text-sm font-medium text-[var(--ml-muted)] truncate">
+                {room.deckTitle}
+              </span>
+            )}
+            <span
+              title={
+                connStatus === 'online'
+                  ? 'เชื่อมต่อแล้ว'
+                  : connStatus === 'reconnecting'
+                    ? 'กำลังเชื่อมต่อใหม่…'
+                    : 'ออฟไลน์'
+              }
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                connStatus === 'online'
+                  ? 'bg-[var(--ml-success)]'
+                  : connStatus === 'reconnecting'
+                    ? 'bg-[var(--ml-warning)] animate-ml-pulse-soft'
+                    : 'bg-[var(--ml-danger)]'
+              }`}
+              aria-label={
+                connStatus === 'online'
+                  ? 'เชื่อมต่อแล้ว'
+                  : connStatus === 'reconnecting'
+                    ? 'กำลังเชื่อมต่อใหม่'
+                    : 'ออฟไลน์'
+              }
+            />
+          </div>
+        </header>
+
+        {/* Connection banner */}
+        {connStatus !== 'online' && (
+          <div
+            role="status"
+            className="px-4 py-2 bg-[var(--ml-warning-soft)] text-[var(--ml-warning)] text-xs font-semibold flex items-center gap-2"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {connStatus === 'offline'
+                ? 'ออฟไลน์ — ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต'
+                : 'กำลังเชื่อมต่อใหม่…'}
+            </span>
+          </div>
+        )}
+
+        {/* Name chip row */}
+        {identity && (
+          <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--ml-divider)]/60 bg-[var(--ml-canvas)]/60">
+            <button
+              type="button"
+              onClick={() => setRenameDialogOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ml-ink-2)] hover:text-[var(--ml-primary)] cursor-pointer py-1"
+            >
+              <User className="w-3.5 h-3.5 text-[var(--ml-primary)]" aria-hidden="true" />
+              <span className="truncate max-w-[200px] text-[var(--ml-ink)]">{identity.name}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[var(--ml-primary)]">เปลี่ยนชื่อ</span>
+            </button>
+          </div>
+        )}
+
+        {/* Main Screen Content */}
+        <main className="flex-1 flex flex-col p-4 sm:p-5">
+          {loadingRoom && !room ? (
+            <div className="flex-1 flex items-center justify-center text-sm text-[var(--ml-muted)]">
+              กำลังเข้าสู่ห้อง {activeCode}…
+            </div>
+          ) : !identity ? (
+            <div className="rounded-2xl bg-[var(--ml-canvas)] p-6 shadow-[var(--shadow-1)] animate-mobile-enter my-auto">
+              <NameForm
+                initialName={getSavedName()}
+                submitting={joining}
+                externalError={joinError}
+                onSubmitName={(name) => void handleJoinWithName(name)}
+              />
+            </div>
+          ) : !room || !room.isLive || !room.slide ? (
+            <WaitingView />
+          ) : room.slide.votingLocked ? (
+            <LockedView
+              question={room.slide.question}
+              participantName={identity.name}
+              answerPreview={submittedState?.preview}
+            />
+          ) : submittedState && !editingAnswer ? (
+            <SubmittedView
+              participantName={identity.name}
+              answerPreview={submittedState.preview}
+              submittedCount={submittedState.count}
+              canSubmitMore={
+                room.slide.type === 'wordcloud' &&
+                room.slide.settings.allowMultipleSubmissions &&
+                submittedState.count < room.slide.settings.maxSubmissionsPerParticipant
+              }
+              canChangeAnswer={
+                room.slide.type === 'multiple_choice' &&
+                room.slide.settings.allowChangeAnswer
+              }
+              onAction={() => {
+                setSubmitError(null);
+                setEditingAnswer(true);
+              }}
+            />
+          ) : room.slide.type === 'wordcloud' ? (
+            <WordCloudForm
+              key={room.slide.id}
+              roomCode={activeCode}
+              slide={room.slide}
+              submitting={submitting}
+              error={submitError}
+              onSubmitWords={(words) => handleSubmitAnswer({ words })}
+            />
+          ) : (
+            <ChoiceCards
+              key={room.slide.id}
+              slide={room.slide}
+              theme={room.theme}
+              initialSelection={submittedState?.choiceIds}
+              submitting={submitting}
+              error={submitError}
+              onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Change-name bottom sheet */}
+      <NativeDialog
+        open={renameDialogOpen}
+        onClose={() => setRenameDialogOpen(false)}
+        title="เปลี่ยนชื่อที่แสดง"
+        className="sheet-dialog w-[420px]"
+        bodyClassName="p-6"
+      >
+        <div className="mt-3">
+          <NameForm
+            initialName={identity?.name ?? ''}
+            submitting={joining}
+            submitLabel="บันทึกชื่อ"
+            externalError={joinError}
+            onSubmitName={(name) => void handleJoinWithName(name)}
+          />
+        </div>
+      </NativeDialog>
+
+      <ToastContainer toast={toast} onDismiss={() => setToast(null)} position="top" />
+    </div>
+  );
+}

@@ -1,0 +1,1410 @@
+import crypto from 'node:crypto';
+import { LIMITS, POLL_INTERVALS } from '../../shared/constants.js';
+import { wordKey } from '../../shared/normalize.js';
+import type {
+  Deck,
+  DeckId,
+  DeckSummary,
+  FeedItem,
+  MultipleChoiceAggregate,
+  MySlideStatus,
+  OptionId,
+  Participant,
+  ParticipantId,
+  RoomCode,
+  SessionId,
+  Slide,
+  SlideAggregate,
+  SlideId,
+  SubmissionId,
+  SubmissionRecord,
+  SubmitResponse,
+  WordCloudAggregate,
+} from '../../shared/types.js';
+import { AppError } from '../errors.js';
+import { computeSubmissionScore } from './scoring.js';
+import { buildStarterDeck } from './seed.js';
+import type {
+  DataStore,
+  SessionStats,
+  SubmissionQuery,
+  SubmitCommand,
+  SubmitOutcome,
+  WordRespondentsResult,
+} from './types.js';
+
+const TTL_30D = 30 * 24 * 60 * 60;
+
+interface UpstashResponse<T = unknown> {
+  result?: T;
+  error?: string;
+}
+
+const SAVE_DECK_LUA = `
+local deckKey = KEYS[1]
+local verKey = KEYS[2]
+local expected = ARGV[1]
+local newJson = ARGV[2]
+
+local oldRaw = redis.call('GET', deckKey)
+local oldCode = ''
+if expected ~= '' then
+  if not oldRaw then
+    return cjson.encode({ err = 'DECK_NOT_FOUND' })
+  end
+  local oldDeck = cjson.decode(oldRaw)
+  oldCode = oldDeck.roomCode or ''
+  if tostring(oldDeck.version) ~= expected then
+    return cjson.encode({ err = 'VERSION_CONFLICT', current = oldRaw })
+  end
+elseif oldRaw then
+  local oldDeck = cjson.decode(oldRaw)
+  oldCode = oldDeck.roomCode or ''
+end
+
+redis.call('SET', deckKey, newJson)
+local ver = redis.call('INCR', verKey)
+return cjson.encode({ ok = true, oldCode = oldCode, ver = ver })
+`;
+
+const SUBMIT_MC_LUA = `
+local pKey = KEYS[1]
+local cidKey = KEYS[2]
+local mcKey = KEYS[3]
+local mcaKey = KEYS[4]
+local subKey = KEYS[5]
+local subiKey = KEYS[6]
+local suballKey = KEYS[7]
+local feedKey = KEYS[8]
+local verKey = KEYS[9]
+local onlineKey = KEYS[10]
+
+local deckId = ARGV[1]
+local sessionId = ARGV[2]
+local slideId = ARGV[3]
+local pid = ARGV[4]
+local fallbackName = ARGV[5]
+local cid = ARGV[6]
+local submissionId = ARGV[7]
+local nowMs = tonumber(ARGV[8])
+local allowChange = ARGV[9] == '1'
+local showNames = ARGV[10] == '1'
+local choiceIds = cjson.decode(ARGV[11])
+local choiceLabels = cjson.decode(ARGV[12])
+local maxParticipants = tonumber(ARGV[13])
+local ttl = tonumber(ARGV[14])
+local responseMs = tonumber(ARGV[15])
+local isCorrectArg = ARGV[16]
+local pointsArg = tonumber(ARGV[17])
+
+local pRaw = redis.call('HGET', pKey, pid)
+local pName = fallbackName
+if not pRaw then
+  if redis.call('HLEN', pKey) >= maxParticipants then
+    return cjson.encode({ err = 'ROOM_FULL' })
+  end
+  local pObj = { id = pid, sessionId = sessionId, name = fallbackName, joinedAt = nowMs, lastSeenAt = nowMs }
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+else
+  local pObj = cjson.decode(pRaw)
+  pName = pObj.name or fallbackName
+  pObj.lastSeenAt = nowMs
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+end
+
+local cidRaw = redis.call('GET', cidKey)
+local cidCache = { order = {}, map = {} }
+if cidRaw then
+  cidCache = cjson.decode(cidRaw)
+  if cidCache.map and cidCache.map[cid] then
+    return cjson.encode({ replay = true, response = cidCache.map[cid] })
+  end
+end
+
+local prevRaw = redis.call('HGET', mcaKey, pid)
+local supersedes = nil
+if prevRaw then
+  if not allowChange then
+    return cjson.encode({ err = 'ALREADY_ANSWERED' })
+  end
+  local prev = cjson.decode(prevRaw)
+  supersedes = prev.submissionId
+  if supersedes then
+    local oldSubRaw = redis.call('HGET', subKey, supersedes)
+    if oldSubRaw then
+      local oldSub = cjson.decode(oldSubRaw)
+      oldSub.replaced = true
+      redis.call('HSET', subKey, supersedes, cjson.encode(oldSub))
+    end
+  end
+  if prev.choiceIds then
+    for _, oid in ipairs(prev.choiceIds) do
+      redis.call('HINCRBY', mcKey, oid, -1)
+      redis.call('HINCRBY', mcKey, '_sel', -1)
+    end
+  end
+end
+
+for _, oid in ipairs(choiceIds) do
+  redis.call('HINCRBY', mcKey, oid, 1)
+  redis.call('HINCRBY', mcKey, '_sel', 1)
+end
+redis.call('HSET', mcaKey, pid, cjson.encode({ submissionId = submissionId, choiceIds = choiceIds }))
+
+local rec = {
+  id = submissionId,
+  deckId = deckId,
+  sessionId = sessionId,
+  slideId = slideId,
+  slideType = 'multiple_choice',
+  participantId = pid,
+  participantName = pName,
+  clientSubmissionId = cid,
+  submittedAt = nowMs,
+  choiceIds = choiceIds
+}
+if supersedes then
+  rec.supersedes = supersedes
+end
+if responseMs then
+  rec.responseMs = responseMs
+end
+if isCorrectArg == '1' then
+  rec.isCorrect = true
+elseif isCorrectArg == '0' then
+  rec.isCorrect = false
+end
+if pointsArg then
+  rec.points = pointsArg
+end
+redis.call('HSET', subKey, submissionId, cjson.encode(rec))
+redis.call('ZADD', subiKey, nowMs, submissionId)
+redis.call('ZADD', suballKey, nowMs, submissionId)
+
+local feedName = ''
+if showNames then feedName = pName end
+local feedItem = {
+  submissionId = submissionId,
+  slideId = slideId,
+  participantId = pid,
+  name = feedName,
+  answer = table.concat(choiceLabels, ' · '),
+  ts = nowMs
+}
+redis.call('LPUSH', feedKey, cjson.encode(feedItem))
+redis.call('LTRIM', feedKey, 0, 199)
+redis.call('INCR', verKey)
+redis.call('ZADD', onlineKey, nowMs, pid)
+
+local remaining = 0
+if allowChange then remaining = 1 end
+local resp = {
+  ok = true,
+  submissionId = submissionId,
+  accepted = choiceLabels,
+  remaining = remaining,
+  choiceIds = choiceIds
+}
+
+table.insert(cidCache.order, cid)
+cidCache.map[cid] = resp
+while #cidCache.order > 16 do
+  local dropCid = table.remove(cidCache.order, 1)
+  cidCache.map[dropCid] = nil
+end
+redis.call('SET', cidKey, cjson.encode(cidCache), 'EX', 3600)
+
+redis.call('EXPIRE', pKey, ttl)
+redis.call('EXPIRE', mcKey, ttl)
+redis.call('EXPIRE', mcaKey, ttl)
+redis.call('EXPIRE', subKey, ttl)
+redis.call('EXPIRE', subiKey, ttl)
+redis.call('EXPIRE', suballKey, ttl)
+redis.call('EXPIRE', feedKey, ttl)
+
+return cjson.encode({ replay = false, response = resp })
+`;
+
+const SUBMIT_WC_LUA = `
+local pKey = KEYS[1]
+local cidKey = KEYS[2]
+local wcKey = KEYS[3]
+local wctKey = KEYS[4]
+local wcpKey = KEYS[5]
+local subKey = KEYS[6]
+local subiKey = KEYS[7]
+local suballKey = KEYS[8]
+local feedKey = KEYS[9]
+local verKey = KEYS[10]
+local onlineKey = KEYS[11]
+local wcMetaKey = KEYS[12]
+
+local deckId = ARGV[1]
+local sessionId = ARGV[2]
+local slideId = ARGV[3]
+local pid = ARGV[4]
+local fallbackName = ARGV[5]
+local cid = ARGV[6]
+local submissionId = ARGV[7]
+local nowMs = tonumber(ARGV[8])
+local allowMultiple = ARGV[9] == '1'
+local maxAllowed = tonumber(ARGV[10])
+local showNames = ARGV[11] == '1'
+local words = cjson.decode(ARGV[12])
+local maxParticipants = tonumber(ARGV[13])
+local maxDistinctKeys = tonumber(ARGV[14])
+local tooltipMax = tonumber(ARGV[15])
+local ttl = tonumber(ARGV[16])
+local responseMs = tonumber(ARGV[17])
+
+local pRaw = redis.call('HGET', pKey, pid)
+local pName = fallbackName
+if not pRaw then
+  if redis.call('HLEN', pKey) >= maxParticipants then
+    return cjson.encode({ err = 'ROOM_FULL' })
+  end
+  local pObj = { id = pid, sessionId = sessionId, name = fallbackName, joinedAt = nowMs, lastSeenAt = nowMs }
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+else
+  local pObj = cjson.decode(pRaw)
+  pName = pObj.name or fallbackName
+  pObj.lastSeenAt = nowMs
+  redis.call('HSET', pKey, pid, cjson.encode(pObj))
+end
+
+local cidRaw = redis.call('GET', cidKey)
+local cidCache = { order = {}, map = {} }
+if cidRaw then
+  cidCache = cjson.decode(cidRaw)
+  if cidCache.map and cidCache.map[cid] then
+    return cjson.encode({ replay = true, response = cidCache.map[cid] })
+  end
+end
+
+local ppRaw = redis.call('HGET', wcpKey, pid)
+local pp = { n = 0, k = {} }
+if ppRaw then
+  pp = cjson.decode(ppRaw)
+  if not pp.k then pp.k = {} end
+end
+
+if pp.n >= maxAllowed then
+  if not allowMultiple then
+    return cjson.encode({ err = 'ALREADY_ANSWERED' })
+  end
+  return cjson.encode({ err = 'SUBMISSION_LIMIT_REACHED' })
+end
+
+local seen = {}
+for _, existingK in ipairs(pp.k) do
+  seen[existingK] = true
+end
+
+local accepted = {}
+local acceptedTexts = {}
+local skippedTexts = {}
+local acceptedIdx = {}
+
+for idx, w in ipairs(words) do
+  if seen[w.key] then
+    table.insert(skippedTexts, w.text)
+  else
+    seen[w.key] = true
+    table.insert(accepted, w)
+    table.insert(acceptedTexts, w.text)
+    table.insert(acceptedIdx, idx)
+  end
+end
+
+if #accepted == 0 then
+  return cjson.encode({ err = 'DUPLICATE_ENTRY' })
+end
+
+pp.n = pp.n + 1
+for _, w in ipairs(accepted) do
+  table.insert(pp.k, w.key)
+end
+redis.call('HSET', wcpKey, pid, cjson.encode(pp))
+
+for j, w in ipairs(accepted) do
+  redis.call('HINCRBY', wcMetaKey, 'totalEntries', 1)
+  local curScore = redis.call('ZSCORE', wcKey, w.key)
+  if curScore then
+    redis.call('ZINCRBY', wcKey, 1, w.key)
+    local wcnKey = KEYS[12 + acceptedIdx[j]]
+    if wcnKey then
+      redis.call('LPUSH', wcnKey, pName)
+      redis.call('LTRIM', wcnKey, 0, tooltipMax - 1)
+      redis.call('EXPIRE', wcnKey, ttl)
+    end
+  else
+    local distinct = redis.call('ZCARD', wcKey)
+    if distinct >= maxDistinctKeys then
+      redis.call('HSET', wcMetaKey, 'overflowed', '1')
+    else
+      redis.call('ZINCRBY', wcKey, 1, w.key)
+      redis.call('HSETNX', wctKey, w.key, w.text)
+      local wcnKey = KEYS[12 + acceptedIdx[j]]
+      if wcnKey then
+        redis.call('LPUSH', wcnKey, pName)
+        redis.call('LTRIM', wcnKey, 0, tooltipMax - 1)
+        redis.call('EXPIRE', wcnKey, ttl)
+      end
+    end
+  end
+end
+
+local rec = {
+  id = submissionId,
+  deckId = deckId,
+  sessionId = sessionId,
+  slideId = slideId,
+  slideType = 'wordcloud',
+  participantId = pid,
+  participantName = pName,
+  clientSubmissionId = cid,
+  submittedAt = nowMs,
+  words = accepted
+}
+if responseMs then
+  rec.responseMs = responseMs
+end
+redis.call('HSET', subKey, submissionId, cjson.encode(rec))
+redis.call('ZADD', subiKey, nowMs, submissionId)
+redis.call('ZADD', suballKey, nowMs, submissionId)
+
+local feedName = ''
+if showNames then feedName = pName end
+local feedItem = {
+  submissionId = submissionId,
+  slideId = slideId,
+  participantId = pid,
+  name = feedName,
+  answer = table.concat(acceptedTexts, ', '),
+  ts = nowMs
+}
+redis.call('LPUSH', feedKey, cjson.encode(feedItem))
+redis.call('LTRIM', feedKey, 0, 199)
+redis.call('INCR', verKey)
+redis.call('ZADD', onlineKey, nowMs, pid)
+
+local remaining = math.max(0, maxAllowed - pp.n)
+local resp = {
+  ok = true,
+  submissionId = submissionId,
+  accepted = acceptedTexts,
+  remaining = remaining
+}
+if #skippedTexts > 0 then
+  resp.skipped = skippedTexts
+end
+
+table.insert(cidCache.order, cid)
+cidCache.map[cid] = resp
+while #cidCache.order > 16 do
+  local dropCid = table.remove(cidCache.order, 1)
+  cidCache.map[dropCid] = nil
+end
+redis.call('SET', cidKey, cjson.encode(cidCache), 'EX', 3600)
+
+redis.call('EXPIRE', pKey, ttl)
+redis.call('EXPIRE', wcKey, ttl)
+redis.call('EXPIRE', wctKey, ttl)
+redis.call('EXPIRE', wcpKey, ttl)
+redis.call('EXPIRE', wcMetaKey, ttl)
+redis.call('EXPIRE', subKey, ttl)
+redis.call('EXPIRE', subiKey, ttl)
+redis.call('EXPIRE', suballKey, ttl)
+redis.call('EXPIRE', feedKey, ttl)
+
+return cjson.encode({ replay = false, response = resp })
+`;
+
+const DELETE_SUB_LUA = `
+local subKey = KEYS[1]
+local verKey = KEYS[2]
+local targetKey = KEYS[3]
+local auxKey1 = KEYS[4]
+local auxKey2 = KEYS[5]
+local wcMetaKey = KEYS[6]
+
+local id = ARGV[1]
+local raw = redis.call('HGET', subKey, id)
+if not raw then
+  return cjson.encode({ deleted = false })
+end
+local rec = cjson.decode(raw)
+if rec.deleted then
+  return cjson.encode({ deleted = false })
+end
+rec.deleted = true
+redis.call('HSET', subKey, id, cjson.encode(rec))
+
+if rec.slideType == 'multiple_choice' then
+  if not rec.replaced then
+    local mcaRaw = redis.call('HGET', auxKey1, rec.participantId)
+    if mcaRaw then
+      local cur = cjson.decode(mcaRaw)
+      if cur.submissionId == id and cur.choiceIds then
+        for _, oid in ipairs(cur.choiceIds) do
+          local nv = redis.call('HINCRBY', targetKey, oid, -1)
+          if nv < 0 then redis.call('HSET', targetKey, oid, 0) end
+          local ns = redis.call('HINCRBY', targetKey, '_sel', -1)
+          if ns < 0 then redis.call('HSET', targetKey, '_sel', 0) end
+        end
+        redis.call('HDEL', auxKey1, rec.participantId)
+      end
+    end
+  end
+else
+  if rec.words then
+    local curTotal = tonumber(redis.call('HGET', wcMetaKey, 'totalEntries') or '0')
+    local nextTotal = math.max(0, curTotal - #rec.words)
+    redis.call('HSET', wcMetaKey, 'totalEntries', tostring(nextTotal))
+
+    local ppRaw = redis.call('HGET', auxKey1, rec.participantId)
+    local pp = nil
+    local removedKeys = {}
+    if ppRaw then
+      pp = cjson.decode(ppRaw)
+      pp.n = math.max(0, (pp.n or 1) - 1)
+    end
+    for _, w in ipairs(rec.words) do
+      removedKeys[w.key] = true
+      local newScore = redis.call('ZINCRBY', targetKey, -1, w.key)
+      if tonumber(newScore) <= 0 then
+        redis.call('ZREM', targetKey, w.key)
+        redis.call('HDEL', auxKey2, w.key)
+      end
+    end
+    if pp then
+      local nextK = {}
+      if pp.k then
+        for _, k in ipairs(pp.k) do
+          if not removedKeys[k] then table.insert(nextK, k) end
+        end
+      end
+      pp.k = nextK
+      if pp.n == 0 and #nextK == 0 then
+        redis.call('HDEL', auxKey1, rec.participantId)
+      else
+        redis.call('HSET', auxKey1, rec.participantId, cjson.encode(pp))
+      end
+    end
+  end
+end
+
+redis.call('INCR', verKey)
+return cjson.encode({ deleted = true, slideId = rec.slideId })
+`;
+
+export class UpstashRedisStore implements DataStore {
+  readonly mode = 'redis' as const;
+  readonly persistent = true;
+
+  private readonly url: string;
+  private readonly token: string;
+  private readonly loadedShas = new Set<string>();
+  private seededChecked = false;
+  private seedPromise: Promise<void> | null = null;
+
+  constructor(url: string, token: string) {
+    this.url = url.replace(/\/+$/, '');
+    this.token = token;
+  }
+
+  private async cmd<T = unknown>(args: (string | number)[]): Promise<T> {
+    const res = await fetch(this.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args),
+    });
+    if (!res.ok) {
+      throw new Error(`Upstash HTTP ${res.status}: ${await res.text()}`);
+    }
+    const body = (await res.json()) as UpstashResponse<T>;
+    if (body.error) {
+      throw new Error(`Upstash error: ${body.error}`);
+    }
+    return body.result as T;
+  }
+
+  private async pipeline(cmds: (string | number)[][]): Promise<unknown[]> {
+    if (cmds.length === 0) return [];
+    const res = await fetch(`${this.url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(cmds),
+    });
+    if (!res.ok) {
+      throw new Error(`Upstash pipeline HTTP ${res.status}: ${await res.text()}`);
+    }
+    const items = (await res.json()) as UpstashResponse[];
+    return items.map((it) => {
+      if (it.error) throw new Error(`Upstash pipeline error: ${it.error}`);
+      return it.result;
+    });
+  }
+
+  private async evalScript<T = unknown>(
+    script: string,
+    keys: string[],
+    args: (string | number)[],
+  ): Promise<T> {
+    const sha = crypto.createHash('sha1').update(script).digest('hex');
+    if (this.loadedShas.has(sha)) {
+      try {
+        return await this.cmd<T>(['EVALSHA', sha, keys.length, ...keys, ...args]);
+      } catch (err) {
+        if (!(err instanceof Error) || !err.message.includes('NOSCRIPT')) {
+          throw err;
+        }
+        this.loadedShas.delete(sha);
+      }
+    }
+    try {
+      const result = await this.cmd<T>(['EVALSHA', sha, keys.length, ...keys, ...args]);
+      this.loadedShas.add(sha);
+      return result;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('NOSCRIPT')) {
+        const result = await this.cmd<T>(['EVAL', script, keys.length, ...keys, ...args]);
+        this.loadedShas.add(sha);
+        return result;
+      }
+      throw err;
+    }
+  }
+
+  private kDeck(d: DeckId): string {
+    return `ml:deck:{${d}}`;
+  }
+  private kCode(code: RoomCode): string {
+    return `ml:code:${code}`;
+  }
+  private kVer(d: DeckId): string {
+    return `ml:ver:{${d}}`;
+  }
+  private kParticipants(d: DeckId, s: SessionId): string {
+    return `ml:p:{${d}}:${s}`;
+  }
+  private kOnline(d: DeckId): string {
+    return `ml:online:{${d}}`;
+  }
+  private kMc(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:mc:{${d}}:${s}:${slideId}`;
+  }
+  private kMcAns(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:mca:{${d}}:${s}:${slideId}`;
+  }
+  private kWc(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:wc:{${d}}:${s}:${slideId}`;
+  }
+  private kWcText(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:wct:{${d}}:${s}:${slideId}`;
+  }
+  private kWcPart(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:wcp:{${d}}:${s}:${slideId}`;
+  }
+  private kWcMeta(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:wcmeta:{${d}}:${s}:${slideId}`;
+  }
+  private kWcNames(d: DeckId, s: SessionId, slideId: SlideId, key: string): string {
+    return `ml:wcn:{${d}}:${s}:${slideId}:${key}`;
+  }
+  private kSub(d: DeckId, s: SessionId): string {
+    return `ml:sub:{${d}}:${s}`;
+  }
+  private kSubIndex(d: DeckId, s: SessionId, slideId: SlideId): string {
+    return `ml:subi:{${d}}:${s}:${slideId}`;
+  }
+  private kSubAll(d: DeckId, s: SessionId): string {
+    return `ml:suball:{${d}}:${s}`;
+  }
+  private kCid(d: DeckId, s: SessionId, pid: ParticipantId): string {
+    return `ml:cid:{${d}}:${s}:${pid}`;
+  }
+  private kFeed(d: DeckId, s: SessionId): string {
+    return `ml:feed:{${d}}:${s}`;
+  }
+
+  async seedIfEmpty(): Promise<void> {
+    if (this.seededChecked) return;
+    if (!this.seedPromise) {
+      this.seedPromise = (async () => {
+        const count = await this.cmd<number>(['ZCARD', 'ml:decks']);
+        if (count === 0) {
+          const lock = await this.cmd<string | null>([
+            'SET',
+            'ml:seed_lock',
+            '1',
+            'NX',
+            'EX',
+            30,
+          ]);
+          if (lock === 'OK') {
+            const recheck = await this.cmd<number>(['ZCARD', 'ml:decks']);
+            if (recheck === 0) {
+              const starter = buildStarterDeck();
+              await this.saveDeck(starter);
+            }
+          }
+        }
+        this.seededChecked = true;
+      })();
+    }
+    await this.seedPromise;
+  }
+
+  async listDecks(): Promise<DeckSummary[]> {
+    const ids = await this.cmd<string[]>(['ZREVRANGE', 'ml:decks', 0, -1]);
+    if (!ids || ids.length === 0) return [];
+    const deckRaws = await this.pipeline(ids.map((id) => ['GET', this.kDeck(id)]));
+    const decks: Deck[] = [];
+    for (const raw of deckRaws) {
+      if (typeof raw === 'string' && raw) {
+        try {
+          decks.push(JSON.parse(raw) as Deck);
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+    }
+    if (decks.length === 0) return [];
+
+    const countResults = await this.pipeline(
+      decks.map((d) => ['ZCARD', this.kSubAll(d.id, d.activeSessionId)]),
+    );
+
+    return decks.map((d, idx) => ({
+      id: d.id,
+      title: d.title,
+      roomCode: d.roomCode,
+      slideCount: d.slides.length,
+      isLive: d.live.isLive,
+      updatedAt: d.updatedAt,
+      responseCount: Number(countResults[idx] ?? 0),
+    }));
+  }
+
+  async getDeck(id: DeckId): Promise<Deck | null> {
+    const raw = await this.cmd<string | null>(['GET', this.kDeck(id)]);
+    if (!raw) return null;
+    return JSON.parse(raw) as Deck;
+  }
+
+  async getDeckIdByCode(code: RoomCode): Promise<DeckId | null> {
+    const id = await this.cmd<string | null>(['GET', this.kCode(code)]);
+    return id || null;
+  }
+
+  async saveDeck(deck: Deck, expectedVersion?: number): Promise<Deck> {
+    const json = JSON.stringify(deck);
+    const resRaw = await this.evalScript<string>(
+      SAVE_DECK_LUA,
+      [this.kDeck(deck.id), this.kVer(deck.id)],
+      [expectedVersion !== undefined ? String(expectedVersion) : '', json],
+    );
+    const res = JSON.parse(resRaw) as {
+      ok?: boolean;
+      err?: string;
+      current?: string;
+      oldCode?: string;
+    };
+    if (res.err === 'DECK_NOT_FOUND') {
+      throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+    }
+    if (res.err === 'VERSION_CONFLICT') {
+      throw new AppError('VERSION_CONFLICT', 'Deck was modified elsewhere', {
+        details: res.current ? JSON.parse(res.current) : undefined,
+      });
+    }
+
+    const pipe: (string | number)[][] = [
+      ['ZADD', 'ml:decks', deck.updatedAt, deck.id],
+      ['SET', this.kCode(deck.roomCode), deck.id],
+    ];
+    if (res.oldCode && res.oldCode !== deck.roomCode) {
+      pipe.push(['DEL', this.kCode(res.oldCode)]);
+    }
+    await this.pipeline(pipe);
+    return structuredClone(deck);
+  }
+
+  async deleteDeck(id: DeckId): Promise<void> {
+    const deck = await this.getDeck(id);
+    if (!deck) return;
+    const cmds: (string | number)[][] = [
+      ['ZREM', 'ml:decks', id],
+      ['DEL', this.kDeck(id)],
+      ['DEL', this.kCode(deck.roomCode)],
+      ['DEL', this.kVer(id)],
+      ['DEL', this.kOnline(id)],
+    ];
+    await this.pipeline(cmds);
+  }
+
+  async bumpVersion(deckId: DeckId): Promise<number> {
+    return this.cmd<number>(['INCR', this.kVer(deckId)]);
+  }
+
+  async getVersion(deckId: DeckId): Promise<number> {
+    const v = await this.cmd<string | null>(['GET', this.kVer(deckId)]);
+    return v ? Number(v) : 0;
+  }
+
+  async addParticipant(deckId: DeckId, sessionId: SessionId, p: Participant): Promise<void> {
+    const pKey = this.kParticipants(deckId, sessionId);
+    const [existing, count] = await this.pipeline([
+      ['HGET', pKey, p.id],
+      ['HLEN', pKey],
+    ]);
+    if (!existing && Number(count ?? 0) >= LIMITS.maxParticipantsPerSession) {
+      throw new AppError('ROOM_FULL', 'Room has reached participant capacity', {
+        retryAfterS: 10,
+      });
+    }
+    await this.pipeline([
+      ['HSET', pKey, p.id, JSON.stringify(p)],
+      ['EXPIRE', pKey, TTL_30D],
+      ['ZADD', this.kOnline(deckId), Date.now(), p.id],
+    ]);
+  }
+
+  async renameParticipant(
+    deckId: DeckId,
+    sessionId: SessionId,
+    pid: ParticipantId,
+    name: string,
+  ): Promise<void> {
+    const pKey = this.kParticipants(deckId, sessionId);
+    const raw = await this.cmd<string | null>(['HGET', pKey, pid]);
+    const now = Date.now();
+    const obj: Participant = raw
+      ? { ...(JSON.parse(raw) as Participant), name, lastSeenAt: now }
+      : { id: pid, sessionId, name, joinedAt: now, lastSeenAt: now };
+    await this.pipeline([
+      ['HSET', pKey, pid, JSON.stringify(obj)],
+      ['EXPIRE', pKey, TTL_30D],
+    ]);
+  }
+
+  async getParticipant(
+    deckId: DeckId,
+    sessionId: SessionId,
+    pid: ParticipantId,
+  ): Promise<Participant | null> {
+    const raw = await this.cmd<string | null>([
+      'HGET',
+      this.kParticipants(deckId, sessionId),
+      pid,
+    ]);
+    return raw ? (JSON.parse(raw) as Participant) : null;
+  }
+
+  async listParticipants(deckId: DeckId, sessionId: SessionId): Promise<Participant[]> {
+    const kv = await this.cmd<string[]>(['HGETALL', this.kParticipants(deckId, sessionId)]);
+    const out: Participant[] = [];
+    for (let i = 1; i < kv.length; i += 2) {
+      const raw = kv[i];
+      if (!raw) continue;
+      try {
+        out.push(JSON.parse(raw) as Participant);
+      } catch {
+        // Ignore
+      }
+    }
+    return out;
+  }
+
+  async getMySlideStatus(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: Slide,
+    pid: ParticipantId,
+  ): Promise<MySlideStatus> {
+    if (slide.type === 'multiple_choice') {
+      const raw = await this.cmd<string | null>([
+        'HGET',
+        this.kMcAns(deckId, sessionId, slide.id),
+        pid,
+      ]);
+      if (!raw) return { submitted: 0, remaining: 1 };
+      const parsed = JSON.parse(raw) as { choiceIds?: OptionId[] };
+      return {
+        submitted: 1,
+        remaining: slide.settings.allowChangeAnswer ? 1 : 0,
+        choiceIds: parsed.choiceIds ?? [],
+      };
+    }
+
+    const raw = await this.cmd<string | null>([
+      'HGET',
+      this.kWcPart(deckId, sessionId, slide.id),
+      pid,
+    ]);
+    const maxAllowed = slide.settings.allowMultipleSubmissions
+      ? slide.settings.maxSubmissionsPerParticipant
+      : 1;
+    if (!raw) return { submitted: 0, remaining: maxAllowed };
+    const parsed = JSON.parse(raw) as { n?: number };
+    const submitted = parsed.n ?? 0;
+    return {
+      submitted,
+      remaining: Math.max(0, maxAllowed - submitted),
+    };
+  }
+
+  async submit(input: SubmitCommand): Promise<SubmitOutcome> {
+    const now = input.submittedAt ?? Date.now();
+    const submissionId = crypto.randomUUID();
+    const score = computeSubmissionScore({
+      slide: input.slide,
+      submittedAt: now,
+      slideActivatedAt: input.slideActivatedAt,
+      explicitResponseMs: input.responseMs,
+      choiceIds: input.choiceIds,
+    });
+
+    if (input.slide.type === 'multiple_choice') {
+      const choiceIds = input.choiceIds ?? [];
+      const labelMap = new Map(input.slide.options.map((o) => [o.id, o.label]));
+      const choiceLabels = choiceIds.map((id) => labelMap.get(id) ?? id);
+
+      const raw = await this.evalScript<string>(
+        SUBMIT_MC_LUA,
+        [
+          this.kParticipants(input.deckId, input.sessionId),
+          this.kCid(input.deckId, input.sessionId, input.participantId),
+          this.kMc(input.deckId, input.sessionId, input.slide.id),
+          this.kMcAns(input.deckId, input.sessionId, input.slide.id),
+          this.kSub(input.deckId, input.sessionId),
+          this.kSubIndex(input.deckId, input.sessionId, input.slide.id),
+          this.kSubAll(input.deckId, input.sessionId),
+          this.kFeed(input.deckId, input.sessionId),
+          this.kVer(input.deckId),
+          this.kOnline(input.deckId),
+        ],
+        [
+          input.deckId,
+          input.sessionId,
+          input.slide.id,
+          input.participantId,
+          input.participantName,
+          input.clientSubmissionId,
+          submissionId,
+          now,
+          input.slide.settings.allowChangeAnswer ? '1' : '0',
+          input.showNamesInFeed ? '1' : '0',
+          JSON.stringify(choiceIds),
+          JSON.stringify(choiceLabels),
+          LIMITS.maxParticipantsPerSession,
+          TTL_30D,
+          score.responseMs !== undefined ? String(score.responseMs) : '',
+          score.isCorrect === undefined ? '' : score.isCorrect ? '1' : '0',
+          score.points !== undefined ? String(score.points) : '',
+        ],
+      );
+
+      const parsed = JSON.parse(raw) as {
+        err?: string;
+        replay?: boolean;
+        response?: SubmitResponse;
+      };
+      if (parsed.err === 'ROOM_FULL') {
+        throw new AppError('ROOM_FULL', 'Room has reached participant capacity', {
+          retryAfterS: 10,
+        });
+      }
+      if (parsed.err === 'ALREADY_ANSWERED') {
+        throw new AppError('ALREADY_ANSWERED', 'You have already answered this question');
+      }
+      if (!parsed.response) {
+        throw new AppError('INTERNAL', 'Unexpected submit response');
+      }
+      return {
+        idempotentReplay: Boolean(parsed.replay),
+        response: parsed.response,
+      };
+    }
+
+    const words = input.words ?? [];
+    const maxAllowed = input.slide.settings.allowMultipleSubmissions
+      ? input.slide.settings.maxSubmissionsPerParticipant
+      : 1;
+    const wcnKeys = words.map((w) =>
+      this.kWcNames(input.deckId, input.sessionId, input.slide.id, w.key),
+    );
+
+    const raw = await this.evalScript<string>(
+      SUBMIT_WC_LUA,
+      [
+        this.kParticipants(input.deckId, input.sessionId),
+        this.kCid(input.deckId, input.sessionId, input.participantId),
+        this.kWc(input.deckId, input.sessionId, input.slide.id),
+        this.kWcText(input.deckId, input.sessionId, input.slide.id),
+        this.kWcPart(input.deckId, input.sessionId, input.slide.id),
+        this.kSub(input.deckId, input.sessionId),
+        this.kSubIndex(input.deckId, input.sessionId, input.slide.id),
+        this.kSubAll(input.deckId, input.sessionId),
+        this.kFeed(input.deckId, input.sessionId),
+        this.kVer(input.deckId),
+        this.kOnline(input.deckId),
+        this.kWcMeta(input.deckId, input.sessionId, input.slide.id),
+        ...wcnKeys,
+      ],
+      [
+        input.deckId,
+        input.sessionId,
+        input.slide.id,
+        input.participantId,
+        input.participantName,
+        input.clientSubmissionId,
+        submissionId,
+        now,
+        input.slide.settings.allowMultipleSubmissions ? '1' : '0',
+        maxAllowed,
+        input.showNamesInFeed ? '1' : '0',
+        JSON.stringify(words),
+        LIMITS.maxParticipantsPerSession,
+        LIMITS.wcMaxDistinctKeys,
+        LIMITS.wcTooltipNamesMax,
+        TTL_30D,
+        score.responseMs !== undefined ? String(score.responseMs) : '',
+      ],
+    );
+
+    const parsed = JSON.parse(raw) as {
+      err?: string;
+      replay?: boolean;
+      response?: SubmitResponse;
+    };
+    if (parsed.err === 'ROOM_FULL') {
+      throw new AppError('ROOM_FULL', 'Room has reached participant capacity', {
+        retryAfterS: 10,
+      });
+    }
+    if (parsed.err === 'ALREADY_ANSWERED') {
+      throw new AppError('ALREADY_ANSWERED', 'You have already submitted an answer');
+    }
+    if (parsed.err === 'SUBMISSION_LIMIT_REACHED') {
+      throw new AppError(
+        'SUBMISSION_LIMIT_REACHED',
+        'Submission limit reached for this question',
+      );
+    }
+    if (parsed.err === 'DUPLICATE_ENTRY') {
+      throw new AppError('DUPLICATE_ENTRY', 'You have already submitted that word');
+    }
+    if (!parsed.response) {
+      throw new AppError('INTERNAL', 'Unexpected submit response');
+    }
+    return {
+      idempotentReplay: Boolean(parsed.replay),
+      response: parsed.response,
+    };
+  }
+
+  async deleteSubmission(
+    deckId: DeckId,
+    sessionId: SessionId,
+    id: SubmissionId,
+    slidesById?: Map<SlideId, Slide>,
+  ): Promise<{ deleted: boolean; aggregate: SlideAggregate | null }> {
+    const subKey = this.kSub(deckId, sessionId);
+    const rawRec = await this.cmd<string | null>(['HGET', subKey, id]);
+    if (!rawRec) return { deleted: false, aggregate: null };
+    const rec = JSON.parse(rawRec) as SubmissionRecord;
+    if (rec.deleted) return { deleted: false, aggregate: null };
+
+    const keys =
+      rec.slideType === 'multiple_choice'
+        ? [
+            subKey,
+            this.kVer(deckId),
+            this.kMc(deckId, sessionId, rec.slideId),
+            this.kMcAns(deckId, sessionId, rec.slideId),
+            this.kMcAns(deckId, sessionId, rec.slideId),
+            this.kMcAns(deckId, sessionId, rec.slideId),
+          ]
+        : [
+            subKey,
+            this.kVer(deckId),
+            this.kWc(deckId, sessionId, rec.slideId),
+            this.kWcPart(deckId, sessionId, rec.slideId),
+            this.kWcText(deckId, sessionId, rec.slideId),
+            this.kWcMeta(deckId, sessionId, rec.slideId),
+          ];
+
+    const resRaw = await this.evalScript<string>(DELETE_SUB_LUA, keys, [id]);
+    const res = JSON.parse(resRaw) as { deleted?: boolean; slideId?: string };
+    if (!res.deleted) return { deleted: false, aggregate: null };
+
+    // Remove from feed list best-effort
+    const feedItems = await this.cmd<string[]>([
+      'LRANGE',
+      this.kFeed(deckId, sessionId),
+      0,
+      199,
+    ]);
+    for (const itemRaw of feedItems) {
+      try {
+        const parsed = JSON.parse(itemRaw) as FeedItem;
+        if (parsed.submissionId === id) {
+          await this.cmd(['LREM', this.kFeed(deckId, sessionId), 1, itemRaw]);
+          break;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    const slide = slidesById?.get(rec.slideId);
+    if (!slide) return { deleted: true, aggregate: null };
+    const aggs = await this.getAggregates(deckId, sessionId, [slide]);
+    return { deleted: true, aggregate: aggs[slide.id] ?? null };
+  }
+
+  async resetSlide(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: Slide,
+  ): Promise<SlideAggregate> {
+    const cmds: (string | number)[][] = [
+      ['DEL', this.kMc(deckId, sessionId, slide.id)],
+      ['DEL', this.kMcAns(deckId, sessionId, slide.id)],
+      ['DEL', this.kWc(deckId, sessionId, slide.id)],
+      ['DEL', this.kWcText(deckId, sessionId, slide.id)],
+      ['DEL', this.kWcPart(deckId, sessionId, slide.id)],
+      ['DEL', this.kWcMeta(deckId, sessionId, slide.id)],
+      ['DEL', this.kSubIndex(deckId, sessionId, slide.id)],
+      ['INCR', this.kVer(deckId)],
+    ];
+    await this.pipeline(cmds);
+    const aggs = await this.getAggregates(deckId, sessionId, [slide]);
+    return aggs[slide.id]!;
+  }
+
+  async getAggregates(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slides: Slide[],
+  ): Promise<Record<SlideId, SlideAggregate>> {
+    if (slides.length === 0) return {};
+    const cmds: (string | number)[][] = [];
+    const meta: Array<{ slide: Slide; kind: 'mc' | 'wc'; startIdx: number }> = [];
+
+    for (const slide of slides) {
+      const startIdx = cmds.length;
+      if (slide.type === 'multiple_choice') {
+        cmds.push(['HGETALL', this.kMc(deckId, sessionId, slide.id)]);
+        cmds.push(['HLEN', this.kMcAns(deckId, sessionId, slide.id)]);
+        meta.push({ slide, kind: 'mc', startIdx });
+      } else {
+        cmds.push(['ZREVRANGE', this.kWc(deckId, sessionId, slide.id), 0, LIMITS.wcTopN - 1, 'WITHSCORES']);
+        cmds.push(['ZCARD', this.kWc(deckId, sessionId, slide.id)]);
+        cmds.push(['HLEN', this.kWcPart(deckId, sessionId, slide.id)]);
+        cmds.push(['HGETALL', this.kWcMeta(deckId, sessionId, slide.id)]);
+        meta.push({ slide, kind: 'wc', startIdx });
+      }
+    }
+
+    const results = await this.pipeline(cmds);
+    const out: Record<SlideId, SlideAggregate> = {};
+    const now = Date.now();
+
+    // Collect WC keys to batch-fetch display texts
+    const wcTextRequests: Array<{ slideId: SlideId; keys: string[]; resultIdx: number }> = [];
+    const wcTextCmds: (string | number)[][] = [];
+
+    for (const m of meta) {
+      if (m.kind === 'mc') {
+        const rawArr = (results[m.startIdx] as string[] | null) ?? [];
+        const respondents = Number(results[m.startIdx + 1] ?? 0);
+        const counts: Record<OptionId, number> = {};
+        const slide = m.slide;
+        if (slide.type === 'multiple_choice') {
+          for (const opt of slide.options) counts[opt.id] = 0;
+        }
+        let totalSelections = 0;
+        for (let i = 0; i < rawArr.length; i += 2) {
+          const field = rawArr[i]!;
+          const val = Number(rawArr[i + 1] ?? 0);
+          if (field === '_sel') {
+            totalSelections = val;
+          } else if (val > 0 || counts[field] !== undefined) {
+            counts[field] = val;
+          }
+        }
+        const agg: MultipleChoiceAggregate = {
+          type: 'multiple_choice',
+          slideId: m.slide.id,
+          counts,
+          totalSelections,
+          respondents,
+          updatedAt: now,
+        };
+        out[m.slide.id] = agg;
+      } else {
+        const zsetArr = (results[m.startIdx] as string[] | null) ?? [];
+        const distinctWords = Number(results[m.startIdx + 1] ?? 0);
+        const respondents = Number(results[m.startIdx + 2] ?? 0);
+        const metaArr = (results[m.startIdx + 3] as string[] | null) ?? [];
+
+        let totalEntries = 0;
+        let overflowed = false;
+        for (let i = 0; i < metaArr.length; i += 2) {
+          if (metaArr[i] === 'totalEntries') totalEntries = Number(metaArr[i + 1] ?? 0);
+          if (metaArr[i] === 'overflowed') overflowed = metaArr[i + 1] === '1';
+        }
+
+        const keys: string[] = [];
+        const scores = new Map<string, number>();
+        for (let i = 0; i < zsetArr.length; i += 2) {
+          const k = zsetArr[i]!;
+          const c = Number(zsetArr[i + 1] ?? 0);
+          keys.push(k);
+          scores.set(k, c);
+        }
+
+        const agg: WordCloudAggregate = {
+          type: 'wordcloud',
+          slideId: m.slide.id,
+          top: keys.map((k) => ({ key: k, text: k, count: scores.get(k) ?? 0 })),
+          totalEntries,
+          distinctWords,
+          respondents,
+          overflowed,
+          updatedAt: now,
+        };
+        out[m.slide.id] = agg;
+
+        if (keys.length > 0) {
+          wcTextRequests.push({
+            slideId: m.slide.id,
+            keys,
+            resultIdx: wcTextCmds.length,
+          });
+          wcTextCmds.push(['HMGET', this.kWcText(deckId, sessionId, m.slide.id), ...keys]);
+        }
+      }
+    }
+
+    if (wcTextCmds.length > 0) {
+      const textRes = await this.pipeline(wcTextCmds);
+      for (const req of wcTextRequests) {
+        const agg = out[req.slideId] as WordCloudAggregate;
+        const texts = (textRes[req.resultIdx] as Array<string | null> | null) ?? [];
+        agg.top = agg.top.map((item, idx) => ({
+          ...item,
+          text: texts[idx] || item.text,
+        }));
+      }
+    }
+
+    return out;
+  }
+
+  async getFeed(deckId: DeckId, sessionId: SessionId, limit: number): Promise<FeedItem[]> {
+    const [deck, rawItems] = await Promise.all([
+      this.getDeck(deckId),
+      this.cmd<string[]>(['LRANGE', this.kFeed(deckId, sessionId), 0, Math.max(0, limit - 1)]),
+    ]);
+    const showNames = deck?.settings.showNamesInFeed ?? true;
+    const out: FeedItem[] = [];
+    for (const raw of rawItems) {
+      try {
+        const item = JSON.parse(raw) as FeedItem;
+        out.push({ ...item, name: showNames ? item.name : '' });
+      } catch {
+        // Ignore
+      }
+    }
+    return out;
+  }
+
+  async listSubmissions(
+    q: SubmissionQuery,
+  ): Promise<{ items: SubmissionRecord[]; nextCursor: string | null; total: number }> {
+    const indexKey = q.slideId
+      ? this.kSubIndex(q.deckId, q.sessionId, q.slideId)
+      : this.kSubAll(q.deckId, q.sessionId);
+
+    const ids = await this.cmd<string[]>(['ZREVRANGE', indexKey, 0, 1999]);
+    if (!ids || ids.length === 0) return { items: [], nextCursor: null, total: 0 };
+
+    const rawRecords = await this.cmd<Array<string | null>>([
+      'HMGET',
+      this.kSub(q.deckId, q.sessionId),
+      ...ids,
+    ]);
+
+    const deck = q.slidesById ? null : await this.getDeck(q.deckId);
+    const slidesById =
+      q.slidesById ?? new Map((deck?.slides ?? []).map((s) => [s.id, s]));
+
+    const searchRaw = q.q?.trim() ?? '';
+    const searchNorm = searchRaw ? wordKey(searchRaw.normalize('NFC')) : '';
+    const searchLower = searchRaw.toLowerCase();
+
+    const matched: SubmissionRecord[] = [];
+    for (const raw of rawRecords) {
+      if (!raw) continue;
+      const rec = JSON.parse(raw) as SubmissionRecord;
+      if (rec.deleted) continue;
+      if (q.slideId && rec.slideId !== q.slideId) continue;
+
+      if (searchRaw) {
+        const nameMatch =
+          rec.participantName.toLowerCase().includes(searchLower) ||
+          wordKey(rec.participantName).includes(searchNorm);
+        let ansMatch = false;
+        if (rec.slideType === 'wordcloud') {
+          ansMatch = (rec.words ?? []).some(
+            (w) => w.text.toLowerCase().includes(searchLower) || w.key.includes(searchNorm),
+          );
+        } else {
+          const slide = slidesById.get(rec.slideId);
+          const optMap =
+            slide?.type === 'multiple_choice'
+              ? new Map(slide.options.map((o) => [o.id, o.label]))
+              : new Map<string, string>();
+          ansMatch = (rec.choiceIds ?? []).some((cid) =>
+            (optMap.get(cid) ?? cid).toLowerCase().includes(searchLower),
+          );
+        }
+        if (!nameMatch && !ansMatch) continue;
+      }
+      matched.push(rec);
+    }
+
+    const offset = q.cursor ? Math.max(0, Number.parseInt(q.cursor, 10) || 0) : 0;
+    const limit = Math.max(1, Math.min(200, q.limit || 50));
+    const items = matched.slice(offset, offset + limit);
+    const nextCursor = offset + items.length < matched.length ? String(offset + items.length) : null;
+    return { items, nextCursor, total: matched.length };
+  }
+
+  async getAllSubmissions(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId?: SlideId,
+  ): Promise<SubmissionRecord[]> {
+    const subKey = this.kSub(deckId, sessionId);
+    const out: SubmissionRecord[] = [];
+    let cursor = '0';
+    do {
+      const res = await this.cmd<[string, string[]]>([
+        'HSCAN',
+        subKey,
+        cursor,
+        'COUNT',
+        500,
+      ]);
+      cursor = res[0];
+      const kv = res[1] ?? [];
+      for (let i = 1; i < kv.length; i += 2) {
+        const raw = kv[i];
+        if (!raw) continue;
+        try {
+          const rec = JSON.parse(raw) as SubmissionRecord;
+          if (!slideId || rec.slideId === slideId) {
+            out.push(rec);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    } while (cursor !== '0');
+    out.sort((a, b) => a.submittedAt - b.submittedAt);
+    return out;
+  }
+
+  async getWordRespondents(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId: SlideId,
+    key: string,
+  ): Promise<WordRespondentsResult> {
+    const [scoreRaw, textRaw, names] = await this.pipeline([
+      ['ZSCORE', this.kWc(deckId, sessionId, slideId), key],
+      ['HGET', this.kWcText(deckId, sessionId, slideId), key],
+      ['LRANGE', this.kWcNames(deckId, sessionId, slideId, key), 0, LIMITS.wcTooltipNamesMax - 1],
+    ]);
+    return {
+      key,
+      text: (textRaw as string | null) || key,
+      count: scoreRaw ? Number(scoreRaw) : 0,
+      names: (names as string[] | null) ?? [],
+    };
+  }
+
+  async countParticipants(deckId: DeckId, sessionId: SessionId): Promise<number> {
+    return this.cmd<number>(['HLEN', this.kParticipants(deckId, sessionId)]);
+  }
+
+  async getSessionStats(
+    deckId: DeckId,
+    sessionIds: SessionId[],
+  ): Promise<Record<SessionId, SessionStats>> {
+    if (sessionIds.length === 0) return {};
+    const cmds: (string | number)[][] = [];
+    for (const sid of sessionIds) {
+      cmds.push(['ZCARD', this.kSubAll(deckId, sid)]);
+      cmds.push(['HLEN', this.kParticipants(deckId, sid)]);
+    }
+    const res = await this.pipeline(cmds);
+    const out: Record<SessionId, SessionStats> = {};
+    sessionIds.forEach((sid, idx) => {
+      out[sid] = {
+        responseCount: Number(res[idx * 2] ?? 0),
+        participantCount: Number(res[idx * 2 + 1] ?? 0),
+      };
+    });
+    return out;
+  }
+
+  async touchOnline(deckId: DeckId, pid: ParticipantId): Promise<void> {
+    const key = this.kOnline(deckId);
+    await this.pipeline([
+      ['ZADD', key, Date.now(), pid],
+      ['EXPIRE', key, TTL_30D],
+    ]);
+  }
+
+  async countOnline(deckId: DeckId, windowMs: number = POLL_INTERVALS.onlineWindowMs): Promise<number> {
+    const key = this.kOnline(deckId);
+    const cutoff = Date.now() - windowMs;
+    const [, count] = await this.pipeline([
+      ['ZREMRANGEBYSCORE', key, '-inf', cutoff],
+      ['ZCARD', key],
+    ]);
+    return Number(count ?? 0);
+  }
+
+  async hit(
+    bucketKey: string,
+    limit: number,
+    windowS: number,
+  ): Promise<{ allowed: boolean; retryAfterS: number }> {
+    const nowS = Math.floor(Date.now() / 1000);
+    const win = Math.floor(nowS / windowS);
+    const key = `ml:rl:${bucketKey}:${win}`;
+    const [count] = await this.pipeline([
+      ['INCR', key],
+      ['EXPIRE', key, windowS + 1],
+    ]);
+    const c = Number(count ?? 0);
+    if (c > limit) {
+      const retryAfterS = Math.max(1, (win + 1) * windowS - nowS);
+      return { allowed: false, retryAfterS };
+    }
+    return { allowed: true, retryAfterS: 0 };
+  }
+}

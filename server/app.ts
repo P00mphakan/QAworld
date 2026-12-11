@@ -1,0 +1,1885 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  DEFAULT_DECK_SETTINGS,
+  DEFAULT_MC_SETTINGS,
+  DEFAULT_SLIDE_RUNTIME_STATE,
+  DEFAULT_WORDCLOUD_SETTINGS,
+  LIMITS,
+} from '../shared/constants.js';
+import { normalizeWordEntry } from '../shared/normalize.js';
+import { generateRoomCode, parseRoomCode } from '../shared/roomCode.js';
+import type {
+  AdminMeResponse,
+  CsvExportKind,
+  Deck,
+  HealthResponse,
+  LiveChangedResponse,
+  LiveResponse,
+  LiveUnchangedResponse,
+  MeResponse,
+  MultipleChoiceSlide,
+  Participant,
+  PublicRoomState,
+  PublicSlide,
+  ServerInfoResponse,
+  SessionMeta,
+  Slide,
+  SlideAggregate,
+  WordCloudSlide,
+  WordEntry,
+} from '../shared/types.js';
+import {
+  validateChoiceOptions,
+  validateClientSubmissionId,
+  validateDeckSettingsPatch,
+  validateDeckTitle,
+  validateDescription,
+  validateMcSettings,
+  validateMultipleChoiceSubmission,
+  validateParticipantName,
+  validateQuestion,
+  validateSlideType,
+  validateWordCloudSettings,
+  validateWordCloudSubmission,
+} from '../shared/validate.js';
+import { buildCsvFilename, buildExportCsv } from './csv.js';
+import { AppError } from './errors.js';
+import { detectLanInfo } from './lan.js';
+import { buildDeckResultsSummary } from './resultsSummary.js';
+import { getReadyStore } from './store/index.js';
+import type { DataStore } from './store/types.js';
+import {
+  ADMIN_COOKIE_NAME,
+  ADMIN_COOKIE_TTL_S,
+  signAdminCookie,
+  signParticipantToken,
+  verifyAdminCookie,
+  verifyAdminPin,
+  verifyParticipantToken,
+} from './tokens.js';
+
+const APP_VERSION = '0.1.0';
+
+const DEMO_NAMES = [
+  'น้องมินท์',
+  'พี่ต้น',
+  'Alice',
+  'ข้าวปั้น',
+  'สมชาย',
+  'Beam',
+  'ฟ้าใส',
+  'Namo',
+  'เจเจ',
+  'Ploy',
+  'ภูมิ',
+  'Mint',
+  'ต้นกล้า',
+  'Ken',
+  'น้ำหวาน',
+  'Prae',
+  'กาย',
+  'Belle',
+  'บอส',
+  'May',
+  'เอิร์ธ',
+  'Grace',
+  'ปันปัน',
+  'Leo',
+];
+
+const DEMO_WORDS = [
+  'สนุกมาก',
+  'อบอุ่น',
+  'ได้ความรู้',
+  'รุ่นพี่ใจดี',
+  'ประทับใจ',
+  'ตื่นเต้น',
+  'Inspiring',
+  'Friendly',
+  'Awesome',
+  'อยากเรียนที่นี่',
+  'ทันตแพทย์สุดปัง',
+  'ความรู้แน่น',
+  'Creative',
+  'รักเลย',
+  'ดีต่อใจ',
+  '🦷✨',
+  'Cool!',
+  'ได้ลองทำจริง',
+  'น่ารักมาก',
+  'Helpful',
+];
+
+type AsyncHandler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+
+function ah(fn: AsyncHandler) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res, next).catch(next);
+  };
+}
+
+function getClientIp(req: Request): string {
+  if (process.env.VERCEL || process.env.TRUST_PROXY === 'true') {
+    const xReal = req.headers['x-real-ip'];
+    if (typeof xReal === 'string' && xReal.trim()) return xReal.trim();
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      return xff.split(',')[0]!.trim();
+    }
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function isLoopbackIp(ip: string): boolean {
+  return (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip === '::ffff:127.0.0.1' ||
+    ip.startsWith('127.') ||
+    ip.startsWith('::ffff:127.')
+  );
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function getAdminPin(): string {
+  return process.env.ADMIN_PIN?.trim() || '';
+}
+
+function checkAdmin(req: Request): {
+  isAdmin: boolean;
+  pinRequired: boolean;
+  via: 'loopback' | 'cookie' | null;
+} {
+  const pin = getAdminPin();
+  if (!pin) {
+    const ip = getClientIp(req);
+    return {
+      isAdmin: true,
+      pinRequired: false,
+      via: !process.env.VERCEL && isLoopbackIp(ip) ? 'loopback' : null,
+    };
+  }
+  const cookies = parseCookies(req);
+  const validCookie = verifyAdminCookie(cookies[ADMIN_COOKIE_NAME], pin);
+  return {
+    isAdmin: validCookie,
+    pinRequired: true,
+    via: validCookie ? 'cookie' : null,
+  };
+}
+
+function requireAdmin(req: Request): void {
+  const status = checkAdmin(req);
+  if (!status.isAdmin) {
+    throw new AppError('UNAUTHORIZED', 'Admin authentication required');
+  }
+}
+
+function parseExpectedVersion(req: Request): number | undefined {
+  const ifMatch = req.headers['if-match'];
+  if (typeof ifMatch === 'string' && ifMatch.trim()) {
+    const cleaned = ifMatch.replace(/"/g, '').trim();
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 0) return n;
+  }
+  const bodyVer = (req.body as { version?: unknown } | undefined)?.version;
+  if (typeof bodyVer === 'number' && Number.isInteger(bodyVer)) {
+    return bodyVer;
+  }
+  return undefined;
+}
+
+function extractBearerToken(req: Request): string {
+  const auth = req.headers.authorization;
+  if (!auth || typeof auth !== 'string') {
+    throw new AppError('TOKEN_INVALID', 'Missing authorization token');
+  }
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) {
+    throw new AppError('TOKEN_INVALID', 'Invalid authorization header');
+  }
+  return match[1].trim();
+}
+
+function buildPublicSlide(slide: Slide): PublicSlide {
+  if (slide.type === 'wordcloud') {
+    return {
+      id: slide.id,
+      type: 'wordcloud',
+      question: slide.question,
+      ...(slide.description ? { description: slide.description } : {}),
+      votingLocked: slide.state.votingLocked,
+      settings: slide.settings,
+    };
+  }
+  return {
+    id: slide.id,
+    type: 'multiple_choice',
+    question: slide.question,
+    ...(slide.description ? { description: slide.description } : {}),
+    votingLocked: slide.state.votingLocked,
+    options: slide.options.map((o) => ({
+      id: o.id,
+      label: o.label,
+      ...(o.color ? { color: o.color } : {}),
+    })),
+    settings: slide.settings,
+  };
+}
+
+async function buildPublicRoomState(
+  store: DataStore,
+  deck: Deck,
+): Promise<PublicRoomState> {
+  const activeIdx = deck.live.activeSlideId
+    ? deck.slides.findIndex((s) => s.id === deck.live.activeSlideId)
+    : -1;
+  const activeSlide = activeIdx >= 0 ? deck.slides[activeIdx]! : null;
+
+  let results: SlideAggregate | undefined;
+  if (
+    deck.settings.showResultsOnPhones &&
+    deck.live.isLive &&
+    activeSlide &&
+    !activeSlide.state.resultsHidden
+  ) {
+    const aggs = await store.getAggregates(deck.id, deck.activeSessionId, [activeSlide]);
+    results = aggs[activeSlide.id];
+  }
+
+  return {
+    v: deck.live.stateVersion,
+    code: deck.roomCode,
+    deckTitle: deck.title,
+    theme: deck.settings.theme,
+    language: deck.settings.language,
+    isLive: deck.live.isLive,
+    slideIndex: activeIdx >= 0 ? activeIdx : null,
+    slideCount: deck.slides.length,
+    slide: activeSlide ? buildPublicSlide(activeSlide) : null,
+    showResultsOnPhones: deck.settings.showResultsOnPhones,
+    ...(results ? { results } : {}),
+  };
+}
+
+function createDefaultSlide(type: 'wordcloud' | 'multiple_choice', question?: string): Slide {
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  if (type === 'wordcloud') {
+    const slide: WordCloudSlide = {
+      id,
+      type: 'wordcloud',
+      question: question || 'คุณคิดเห็นอย่างไร?',
+      state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+      settings: { ...DEFAULT_WORDCLOUD_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    return slide;
+  }
+  const slide: MultipleChoiceSlide = {
+    id,
+    type: 'multiple_choice',
+    question: question || 'เลือกคำตอบที่คุณต้องการ',
+    state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+    options: [
+      { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 1' },
+      { id: crypto.randomUUID().slice(0, 8), label: 'ตัวเลือกที่ 2' },
+    ],
+    settings: { ...DEFAULT_MC_SETTINGS },
+    createdAt: now,
+    updatedAt: now,
+  };
+  return slide;
+}
+
+async function allocateUniqueRoomCode(store: DataStore): Promise<string> {
+  const summaries = await store.listDecks();
+  const existing = new Set(summaries.map((d) => d.roomCode));
+  return generateRoomCode(existing);
+}
+
+// Per-instance 5s cache for onlineParticipants on presenter /live unchanged checks
+const onlineCache = new Map<string, { value: number; expiresAt: number }>();
+
+async function getCachedOnlineCount(store: DataStore, deckId: string): Promise<number> {
+  const now = Date.now();
+  const hit = onlineCache.get(deckId);
+  if (hit && hit.expiresAt > now) return hit.value;
+  const value = await store.countOnline(deckId, 150_000);
+  onlineCache.set(deckId, { value, expiresAt: now + 5_000 });
+  return value;
+}
+
+export function createApp(): express.Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    next();
+  });
+
+  const participantJson = express.json({ limit: '2kb' });
+  const adminJson = express.json({ limit: '256kb' });
+
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/sessions/')) {
+      return participantJson(req, res, next);
+    }
+    return adminJson(req, res, next);
+  });
+
+  // ───────────────────────────── System ─────────────────────────────
+  app.get(
+    '/api/health',
+    ah(async (_req, res) => {
+      const store = await getReadyStore();
+      const body: HealthResponse = {
+        ok: true,
+        uptimeS: Math.floor(process.uptime()),
+        version: APP_VERSION,
+        storageMode: store.mode,
+        persistent: store.persistent,
+      };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    }),
+  );
+
+  app.get(
+    '/api/server-info',
+    ah(async (_req, res) => {
+      const store = await getReadyStore();
+      const port = Number(process.env.PORT) || 3000;
+      const lan = detectLanInfo(port);
+      const serverless = Boolean(process.env.VERCEL);
+      const storageWarning =
+        store.mode === 'memory' && !store.persistent
+          ? 'Memory mode on Vercel: results are not shared between instances and will be lost on cold start. Configure UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN for persistent shared storage.'
+          : undefined;
+
+      const body: ServerInfoResponse = {
+        ok: true,
+        version: APP_VERSION,
+        port,
+        preferredBaseUrl: lan.preferredBaseUrl,
+        candidates: lan.candidates,
+        storageMode: store.mode,
+        persistent: store.persistent,
+        serverless,
+        ...(storageWarning ? { storageWarning } : {}),
+      };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    }),
+  );
+
+  // ───────────────────────────── Admin Auth ─────────────────────────────
+  app.get('/api/admin/me', (req, res) => {
+    const status = checkAdmin(req);
+    const body: AdminMeResponse = {
+      ok: true,
+      isAdmin: status.isAdmin,
+      pinRequired: status.pinRequired,
+      via: status.via,
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(body);
+  });
+
+  app.post(
+    '/api/admin/login',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`login:${ip}`, LIMITS.adminLoginPerMinPerIp, 60);
+        if (!rate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many login attempts', {
+            retryAfterS: rate.retryAfterS,
+          });
+        }
+      }
+
+      const expectedPin = getAdminPin();
+      if (!expectedPin) {
+        const body: AdminMeResponse = {
+          ok: true,
+          isAdmin: true,
+          pinRequired: false,
+          via: !process.env.VERCEL && isLoopbackIp(ip) ? 'loopback' : null,
+        };
+        res.json(body);
+        return;
+      }
+
+      const pin = (req.body as { pin?: unknown } | undefined)?.pin;
+      if (typeof pin !== 'string' || !verifyAdminPin(pin, expectedPin)) {
+        throw new AppError('UNAUTHORIZED', 'Invalid admin PIN');
+      }
+
+      const token = signAdminCookie(expectedPin);
+      const secureFlag = process.env.VERCEL || req.secure ? '; Secure' : '';
+      res.setHeader(
+        'Set-Cookie',
+        `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${ADMIN_COOKIE_TTL_S}${secureFlag}`,
+      );
+      const body: AdminMeResponse = {
+        ok: true,
+        isAdmin: true,
+        pinRequired: true,
+        via: 'cookie',
+      };
+      res.json(body);
+    }),
+  );
+
+  app.post('/api/admin/logout', (_req, res) => {
+    res.setHeader(
+      'Set-Cookie',
+      `${ADMIN_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+    );
+    res.json({ ok: true });
+  });
+
+  // ───────────────────────────── Decks & Slides ─────────────────────────────
+  app.get(
+    '/api/decks',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const decks = await store.listDecks();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, decks });
+    }),
+  );
+
+  app.post(
+    '/api/decks',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const rawTitle = (req.body as { title?: unknown } | undefined)?.title;
+      let title = 'Untitled Presentation';
+      if (rawTitle !== undefined && String(rawTitle).trim() !== '') {
+        const check = validateDeckTitle(rawTitle);
+        if (!check.ok) throw new AppError(check.code, check.message, { field: check.field });
+        title = check.value;
+      }
+
+      const now = Date.now();
+      const sessionId = crypto.randomUUID();
+      const roomCode = await allocateUniqueRoomCode(store);
+      const deck: Deck = {
+        id: crypto.randomUUID(),
+        title,
+        roomCode,
+        slides: [],
+        settings: { ...DEFAULT_DECK_SETTINGS },
+        live: {
+          isLive: false,
+          activeSlideId: null,
+          stateVersion: 1,
+          startedAt: null,
+          slideActivatedAt: null,
+        },
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            label: 'Session 1',
+            createdAt: now,
+            archivedAt: null,
+          },
+        ],
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const saved = await store.saveDeck(deck);
+      res.status(201).json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.get(
+    '/api/decks/by-code/:code',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, deck });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, deck });
+    }),
+  );
+
+  app.patch(
+    '/api/decks/:deckId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const expectedVersion = parseExpectedVersion(req);
+      const body = (req.body ?? {}) as { title?: unknown; settings?: unknown };
+
+      if (body.title !== undefined) {
+        const titleCheck = validateDeckTitle(body.title);
+        if (!titleCheck.ok) {
+          throw new AppError(titleCheck.code, titleCheck.message, { field: titleCheck.field });
+        }
+        deck.title = titleCheck.value;
+      }
+
+      let audienceVisibleChanged = body.title !== undefined;
+      if (body.settings !== undefined) {
+        const settingsCheck = validateDeckSettingsPatch(body.settings);
+        if (!settingsCheck.ok) {
+          throw new AppError(settingsCheck.code, settingsCheck.message, {
+            field: settingsCheck.field,
+          });
+        }
+        const patch = settingsCheck.value;
+        if (
+          patch.theme !== undefined ||
+          patch.language !== undefined ||
+          patch.showResultsOnPhones !== undefined
+        ) {
+          audienceVisibleChanged = true;
+        }
+        deck.settings = { ...deck.settings, ...patch };
+      }
+
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+      if (audienceVisibleChanged) {
+        deck.live.stateVersion += 1;
+      }
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.delete(
+    '/api/decks/:deckId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      await store.deleteDeck(deck.id);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/duplicate',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const source = await store.getDeck(req.params.deckId!);
+      if (!source) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const now = Date.now();
+      const newSessionId = crypto.randomUUID();
+      const roomCode = await allocateUniqueRoomCode(store);
+
+      const clonedSlides: Slide[] = source.slides.map((s) => {
+        if (s.type === 'wordcloud') {
+          return {
+            ...structuredClone(s),
+            id: crypto.randomUUID(),
+            state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+        return {
+          ...structuredClone(s),
+          id: crypto.randomUUID(),
+          state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+          options: s.options.map((o) => ({
+            ...o,
+            id: crypto.randomUUID().slice(0, 8),
+          })),
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+
+      const copy: Deck = {
+        id: crypto.randomUUID(),
+        title: `${source.title} (Copy)`.slice(0, LIMITS.deckTitleMax),
+        roomCode,
+        slides: clonedSlides,
+        settings: { ...source.settings },
+        live: {
+          isLive: false,
+          activeSlideId: clonedSlides[0]?.id ?? null,
+          stateVersion: 1,
+          startedAt: null,
+          slideActivatedAt: null,
+        },
+        activeSessionId: newSessionId,
+        sessions: [
+          {
+            id: newSessionId,
+            label: 'Session 1',
+            createdAt: now,
+            archivedAt: null,
+          },
+        ],
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const saved = await store.saveDeck(copy);
+      res.status(201).json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      if (deck.slides.length >= LIMITS.maxSlidesPerDeck) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          `Maximum ${LIMITS.maxSlidesPerDeck} slides per deck`,
+        );
+      }
+
+      const expectedVersion = parseExpectedVersion(req);
+      const body = (req.body ?? {}) as {
+        type?: unknown;
+        afterSlideId?: unknown;
+        question?: unknown;
+      };
+
+      const typeCheck = validateSlideType(body.type);
+      if (!typeCheck.ok) {
+        throw new AppError(typeCheck.code, typeCheck.message, { field: typeCheck.field });
+      }
+
+      let question: string | undefined;
+      if (body.question !== undefined && String(body.question).trim() !== '') {
+        const qCheck = validateQuestion(body.question);
+        if (!qCheck.ok) {
+          throw new AppError(qCheck.code, qCheck.message, { field: qCheck.field });
+        }
+        question = qCheck.value;
+      }
+
+      const slide = createDefaultSlide(typeCheck.value, question);
+      if (typeof body.afterSlideId === 'string') {
+        const idx = deck.slides.findIndex((s) => s.id === body.afterSlideId);
+        if (idx >= 0) {
+          deck.slides.splice(idx + 1, 0, slide);
+        } else {
+          deck.slides.push(slide);
+        }
+      } else {
+        deck.slides.push(slide);
+      }
+
+      if (!deck.live.activeSlideId) {
+        deck.live.activeSlideId = slide.id;
+        if (deck.live.isLive) {
+          deck.live.slideActivatedAt = Date.now();
+        }
+      }
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+      deck.live.stateVersion += 1;
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.status(201).json({ ok: true, deck: saved, slideId: slide.id });
+    }),
+  );
+
+  app.patch(
+    '/api/decks/:deckId/slides/:slideId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const slideIdx = deck.slides.findIndex((s) => s.id === req.params.slideId);
+      if (slideIdx < 0) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const expectedVersion = parseExpectedVersion(req);
+      const body = (req.body ?? {}) as {
+        question?: unknown;
+        description?: unknown;
+        options?: unknown;
+        settings?: unknown;
+      };
+
+      const slide = deck.slides[slideIdx]!;
+      if (body.question !== undefined) {
+        const qCheck = validateQuestion(body.question);
+        if (!qCheck.ok) throw new AppError(qCheck.code, qCheck.message, { field: qCheck.field });
+        slide.question = qCheck.value;
+      }
+      if (body.description !== undefined) {
+        const dCheck = validateDescription(body.description);
+        if (!dCheck.ok) throw new AppError(dCheck.code, dCheck.message, { field: dCheck.field });
+        if (dCheck.value === '') {
+          delete slide.description;
+        } else {
+          slide.description = dCheck.value;
+        }
+      }
+
+      if (slide.type === 'multiple_choice') {
+        if (body.options !== undefined) {
+          const optCheck = validateChoiceOptions(body.options);
+          if (!optCheck.ok) {
+            throw new AppError(optCheck.code, optCheck.message, { field: optCheck.field });
+          }
+          slide.options = optCheck.value;
+          if (slide.settings.allowMultipleSelection) {
+            slide.settings.maxSelections = Math.max(
+              2,
+              Math.min(slide.settings.maxSelections, slide.options.length),
+            );
+          }
+        }
+        if (body.settings !== undefined) {
+          const sCheck = validateMcSettings(
+            slide.settings,
+            body.settings,
+            slide.options.length,
+          );
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      } else {
+        if (body.settings !== undefined) {
+          const sCheck = validateWordCloudSettings(slide.settings, body.settings);
+          if (!sCheck.ok) {
+            throw new AppError(sCheck.code, sCheck.message, { field: sCheck.field });
+          }
+          slide.settings = sCheck.value;
+        }
+      }
+
+      const now = Date.now();
+      slide.updatedAt = now;
+      deck.version += 1;
+      deck.updatedAt = now;
+      if (deck.live.activeSlideId === slide.id && deck.live.isLive) {
+        deck.live.stateVersion += 1;
+      }
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.delete(
+    '/api/decks/:deckId/slides/:slideId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const idx = deck.slides.findIndex((s) => s.id === req.params.slideId);
+      if (idx < 0) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const expectedVersion = parseExpectedVersion(req);
+      const removedId = deck.slides[idx]!.id;
+      deck.slides.splice(idx, 1);
+
+      if (deck.live.activeSlideId === removedId) {
+        const nextSlide = deck.slides[idx] ?? deck.slides[idx - 1] ?? null;
+        deck.live.activeSlideId = nextSlide?.id ?? null;
+        deck.live.slideActivatedAt = deck.live.isLive && nextSlide ? Date.now() : null;
+      }
+
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+      deck.live.stateVersion += 1;
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides/:slideId/duplicate',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      if (deck.slides.length >= LIMITS.maxSlidesPerDeck) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          `Maximum ${LIMITS.maxSlidesPerDeck} slides per deck`,
+        );
+      }
+
+      const idx = deck.slides.findIndex((s) => s.id === req.params.slideId);
+      if (idx < 0) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const expectedVersion = parseExpectedVersion(req);
+      const src = deck.slides[idx]!;
+      const now = Date.now();
+      const clone: Slide =
+        src.type === 'wordcloud'
+          ? {
+              ...structuredClone(src),
+              id: crypto.randomUUID(),
+              state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+              createdAt: now,
+              updatedAt: now,
+            }
+          : {
+              ...structuredClone(src),
+              id: crypto.randomUUID(),
+              state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+              options: src.options.map((o) => ({
+                ...o,
+                id: crypto.randomUUID().slice(0, 8),
+              })),
+              createdAt: now,
+              updatedAt: now,
+            };
+
+      deck.slides.splice(idx + 1, 0, clone);
+      deck.version += 1;
+      deck.updatedAt = now;
+      deck.live.stateVersion += 1;
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.status(201).json({ ok: true, deck: saved, slideId: clone.id });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides/reorder',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const expectedVersion = parseExpectedVersion(req);
+      const slideIds = (req.body as { slideIds?: unknown } | undefined)?.slideIds;
+      if (!Array.isArray(slideIds) || slideIds.length !== deck.slides.length) {
+        throw new AppError('VALIDATION_FAILED', 'slideIds must match current slides', {
+          field: 'slideIds',
+        });
+      }
+
+      const byId = new Map(deck.slides.map((s) => [s.id, s]));
+      const nextSlides: Slide[] = [];
+      const seen = new Set<string>();
+      for (const id of slideIds) {
+        if (typeof id !== 'string' || seen.has(id) || !byId.has(id)) {
+          throw new AppError(
+            'VALIDATION_FAILED',
+            'slideIds must be a permutation of slide IDs',
+            { field: 'slideIds' },
+          );
+        }
+        seen.add(id);
+        nextSlides.push(byId.get(id)!);
+      }
+
+      deck.slides = nextSlides;
+      deck.version += 1;
+      deck.updatedAt = Date.now();
+      deck.live.stateVersion += 1;
+
+      const saved = await store.saveDeck(deck, expectedVersion);
+      res.json({ ok: true, deck: saved });
+    }),
+  );
+
+  // ───────────────────────────── Live Control & Polling ─────────────────────────────
+  app.post(
+    '/api/decks/:deckId/live/start',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const slideId = (req.body as { slideId?: unknown } | undefined)?.slideId;
+      let targetSlideId = deck.live.activeSlideId ?? deck.slides[0]?.id ?? null;
+      if (typeof slideId === 'string') {
+        const exists = deck.slides.some((s) => s.id === slideId);
+        if (!exists) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+        targetSlideId = slideId;
+      }
+
+      const now = Date.now();
+      const changed = !deck.live.isLive || deck.live.activeSlideId !== targetSlideId;
+      deck.live.isLive = true;
+      deck.live.activeSlideId = targetSlideId;
+      deck.live.startedAt = deck.live.startedAt ?? now;
+      if (changed || deck.live.slideActivatedAt == null) {
+        deck.live.slideActivatedAt = targetSlideId ? now : null;
+      }
+      if (changed) {
+        deck.live.stateVersion += 1;
+        deck.version += 1;
+        deck.updatedAt = now;
+      }
+
+      const saved = await store.saveDeck(deck);
+      res.json({ ok: true, live: saved.live });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/live/stop',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      if (deck.live.isLive) {
+        deck.live.isLive = false;
+        deck.live.stateVersion += 1;
+        deck.version += 1;
+        deck.updatedAt = Date.now();
+      }
+      const saved = await store.saveDeck(deck);
+      res.json({ ok: true, live: saved.live });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/live/state',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const body = (req.body ?? {}) as {
+        activeSlideId?: unknown;
+        slideId?: unknown;
+        votingLocked?: unknown;
+        resultsHidden?: unknown;
+      };
+
+      let changed = false;
+      if (body.activeSlideId !== undefined) {
+        if (typeof body.activeSlideId !== 'string') {
+          throw new AppError('VALIDATION_FAILED', 'activeSlideId must be string');
+        }
+        const exists = deck.slides.some((s) => s.id === body.activeSlideId);
+        if (!exists) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+        if (deck.live.activeSlideId !== body.activeSlideId) {
+          deck.live.activeSlideId = body.activeSlideId;
+          deck.live.slideActivatedAt = Date.now();
+          changed = true;
+        }
+      }
+
+      const targetId =
+        typeof body.slideId === 'string' ? body.slideId : deck.live.activeSlideId;
+      const targetSlide = targetId
+        ? deck.slides.find((s) => s.id === targetId) ?? null
+        : null;
+
+      if (typeof body.slideId === 'string' && !targetSlide) {
+        throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+      }
+
+      if (targetSlide) {
+        if (typeof body.votingLocked === 'boolean') {
+          if (targetSlide.state.votingLocked !== body.votingLocked) {
+            targetSlide.state.votingLocked = body.votingLocked;
+            changed = true;
+          }
+        }
+        if (typeof body.resultsHidden === 'boolean') {
+          if (targetSlide.state.resultsHidden !== body.resultsHidden) {
+            targetSlide.state.resultsHidden = body.resultsHidden;
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        deck.live.stateVersion += 1;
+        deck.version += 1;
+        deck.updatedAt = Date.now();
+      }
+
+      const saved = await store.saveDeck(deck);
+      const savedTarget = targetSlide
+        ? saved.slides.find((s) => s.id === targetSlide.id) ?? null
+        : null;
+
+      res.json({
+        ok: true,
+        live: saved.live,
+        slide: savedTarget ? { id: savedTarget.id, state: savedTarget.state } : null,
+      });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/live',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deckId = req.params.deckId!;
+      const lastVParam = req.query.v;
+      const lastV =
+        typeof lastVParam === 'string' && /^\d+$/.test(lastVParam)
+          ? Number(lastVParam)
+          : null;
+
+      const currentVersion = await store.getVersion(deckId);
+      if (currentVersion === 0) {
+        const exists = await store.getDeck(deckId);
+        if (!exists) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      const onlineParticipants = await getCachedOnlineCount(store, deckId);
+
+      if (lastV !== null && currentVersion === lastV) {
+        const body: LiveUnchangedResponse = {
+          ok: true,
+          changed: false,
+          version: currentVersion,
+          onlineParticipants,
+        };
+        res.json(body);
+        return;
+      }
+
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const includeAllSlides = req.query.slides === 'all';
+      const targetSlides = includeAllSlides
+        ? deck.slides
+        : deck.slides.filter((s) => s.id === deck.live.activeSlideId);
+
+      const [aggregates, feed, participants] = await Promise.all([
+        store.getAggregates(deck.id, deck.activeSessionId, targetSlides),
+        store.getFeed(deck.id, deck.activeSessionId, LIMITS.feedPageMax),
+        store.countParticipants(deck.id, deck.activeSessionId),
+      ]);
+
+      const slideStates: Record<string, { votingLocked: boolean; resultsHidden: boolean }> = {};
+      for (const s of deck.slides) {
+        slideStates[s.id] = s.state;
+      }
+
+      const body: LiveChangedResponse = {
+        ok: true,
+        changed: true,
+        version: currentVersion,
+        onlineParticipants,
+        participants,
+        deckVersion: deck.version,
+        live: deck.live,
+        sessionId: deck.activeSessionId,
+        slideStates,
+        aggregates,
+        feed,
+        storageMode: store.mode,
+      };
+      const typed: LiveResponse = body;
+      res.json(typed);
+    }),
+  );
+
+  // ───────────────────────────── Results & Management ─────────────────────────────
+  app.get(
+    '/api/decks/:deckId/results',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' && req.query.sessionId
+          ? req.query.sessionId
+          : deck.activeSessionId;
+
+      const [aggregates, participants] = await Promise.all([
+        store.getAggregates(deck.id, sessionId, deck.slides),
+        store.countParticipants(deck.id, sessionId),
+      ]);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, sessionId, aggregates, participants });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/results/summary',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' && req.query.sessionId
+          ? req.query.sessionId
+          : deck.activeSessionId;
+
+      const [participants, submissions, aggregates] = await Promise.all([
+        store.listParticipants(deck.id, sessionId),
+        store.getAllSubmissions(deck.id, sessionId),
+        store.getAggregates(deck.id, sessionId, deck.slides),
+      ]);
+
+      const summary = buildDeckResultsSummary({
+        deck,
+        sessionId,
+        participants,
+        submissions,
+        aggregates,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(summary);
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/responses',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' && req.query.sessionId
+          ? req.query.sessionId
+          : deck.activeSessionId;
+      const slideId =
+        typeof req.query.slideId === 'string' && req.query.slideId
+          ? req.query.slideId
+          : undefined;
+      const cursor =
+        typeof req.query.cursor === 'string' && req.query.cursor
+          ? req.query.cursor
+          : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const limitRaw = Number(req.query.limit ?? 50);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
+
+      const result = await store.listSubmissions({
+        deckId: deck.id,
+        sessionId,
+        slideId,
+        q,
+        cursor,
+        limit,
+        slidesById: new Map(deck.slides.map((s) => [s.id, s])),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result });
+    }),
+  );
+
+  app.delete(
+    '/api/decks/:deckId/responses/:submissionId',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' && req.query.sessionId
+          ? req.query.sessionId
+          : deck.activeSessionId;
+
+      const out = await store.deleteSubmission(
+        deck.id,
+        sessionId,
+        req.params.submissionId!,
+        new Map(deck.slides.map((s) => [s.id, s])),
+      );
+      if (!out.deleted) {
+        throw new AppError('SUBMISSION_NOT_FOUND', 'Submission not found');
+      }
+      res.json({ ok: true, aggregate: out.aggregate });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides/:slideId/reset',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const slide = deck.slides.find((s) => s.id === req.params.slideId);
+      if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const aggregate = await store.resetSlide(deck.id, deck.activeSessionId, slide);
+      res.json({ ok: true, aggregate });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/slides/:slideId/words/:key/respondents',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const slide = deck.slides.find((s) => s.id === req.params.slideId);
+      if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' && req.query.sessionId
+          ? req.query.sessionId
+          : deck.activeSessionId;
+
+      const result = await store.getWordRespondents(
+        deck.id,
+        sessionId,
+        slide.id,
+        req.params.key!,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/slides/:slideId/demo',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const slide = deck.slides.find((s) => s.id === req.params.slideId);
+      if (!slide) throw new AppError('SLIDE_NOT_FOUND', 'Slide not found');
+
+      const rawCount = Number((req.body as { count?: unknown } | undefined)?.count ?? 20);
+      const count = Number.isFinite(rawCount)
+        ? Math.max(1, Math.min(100, Math.round(rawCount)))
+        : 20;
+
+      const baseTs = Date.now();
+      for (let i = 0; i < count; i++) {
+        const pid = crypto.randomUUID();
+        const name = DEMO_NAMES[i % DEMO_NAMES.length]!;
+        const responseMs = 1200 + ((i * 1739) % 16800);
+        const participant: Participant = {
+          id: pid,
+          sessionId: deck.activeSessionId,
+          name,
+          joinedAt: baseTs + i,
+          lastSeenAt: baseTs + i,
+        };
+        await store.addParticipant(deck.id, deck.activeSessionId, participant);
+
+        if (slide.type === 'multiple_choice') {
+          const opt = slide.options[Math.floor(Math.random() * slide.options.length)]!;
+          const choiceIds = [opt.id];
+          if (slide.settings.allowMultipleSelection && slide.options.length > 1 && Math.random() > 0.5) {
+            const opt2 = slide.options[Math.floor(Math.random() * slide.options.length)]!;
+            if (opt2.id !== opt.id) choiceIds.push(opt2.id);
+          }
+          await store.submit({
+            deckId: deck.id,
+            sessionId: deck.activeSessionId,
+            slide,
+            participantId: pid,
+            participantName: name,
+            clientSubmissionId: `demo-${pid}`,
+            showNamesInFeed: deck.settings.showNamesInFeed,
+            choiceIds,
+            submittedAt: baseTs + i,
+            responseMs,
+          });
+        } else {
+          const picked: WordEntry[] = [];
+          const wordCount = Math.min(
+            slide.settings.wordsPerSubmission,
+            1 + (i % slide.settings.wordsPerSubmission),
+          );
+          const usedKeys = new Set<string>();
+          for (let w = 0; w < wordCount; w++) {
+            const rawWord = DEMO_WORDS[(i * 3 + w * 5) % DEMO_WORDS.length]!;
+            const norm = normalizeWordEntry(rawWord, slide.settings.maxWordLength);
+            if (norm.ok && !usedKeys.has(norm.entry.key)) {
+              usedKeys.add(norm.entry.key);
+              picked.push(norm.entry);
+            }
+          }
+          if (picked.length > 0) {
+            await store.submit({
+              deckId: deck.id,
+              sessionId: deck.activeSessionId,
+              slide,
+              participantId: pid,
+              participantName: name,
+              clientSubmissionId: `demo-${pid}`,
+              showNamesInFeed: deck.settings.showNamesInFeed,
+              words: picked,
+              submittedAt: baseTs + i,
+              responseMs,
+            });
+          }
+        }
+      }
+
+      const aggs = await store.getAggregates(deck.id, deck.activeSessionId, [slide]);
+      res.json({ ok: true, added: count, aggregate: aggs[slide.id] });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/sessions',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const stats = await store.getSessionStats(
+        deck.id,
+        deck.sessions.map((s) => s.id),
+      );
+      const sessions = deck.sessions.map((s) => ({
+        ...s,
+        responseCount: stats[s.id]?.responseCount ?? 0,
+        participantCount: stats[s.id]?.participantCount ?? 0,
+      }));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, activeSessionId: deck.activeSessionId, sessions });
+    }),
+  );
+
+  app.post(
+    '/api/decks/:deckId/sessions',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const now = Date.now();
+      for (const s of deck.sessions) {
+        if (s.id === deck.activeSessionId && s.archivedAt == null) {
+          s.archivedAt = now;
+        }
+      }
+
+      const rawLabel = (req.body as { label?: unknown } | undefined)?.label;
+      const label =
+        typeof rawLabel === 'string' && rawLabel.trim()
+          ? rawLabel.trim().slice(0, 80)
+          : `Session ${deck.sessions.length + 1}`;
+
+      const session: SessionMeta = {
+        id: crypto.randomUUID(),
+        label,
+        createdAt: now,
+        archivedAt: null,
+      };
+      deck.sessions.push(session);
+      deck.activeSessionId = session.id;
+      deck.version += 1;
+      deck.updatedAt = now;
+      deck.live.stateVersion += 1;
+      if (deck.live.isLive && deck.live.activeSlideId) {
+        deck.live.slideActivatedAt = now;
+      }
+
+      const saved = await store.saveDeck(deck);
+      res.status(201).json({ ok: true, session, deck: saved });
+    }),
+  );
+
+  app.get(
+    '/api/decks/:deckId/export.csv',
+    ah(async (req, res) => {
+      requireAdmin(req);
+      const store = await getReadyStore();
+      const deck = await store.getDeck(req.params.deckId!);
+      if (!deck) throw new AppError('DECK_NOT_FOUND', 'Deck not found');
+
+      const sessionId =
+        typeof req.query.sessionId === 'string' &&
+        req.query.sessionId &&
+        req.query.sessionId !== 'active'
+          ? req.query.sessionId
+          : deck.activeSessionId;
+      const slideId =
+        typeof req.query.slideId === 'string' && req.query.slideId
+          ? req.query.slideId
+          : undefined;
+      const rawKind = typeof req.query.kind === 'string' ? req.query.kind : '';
+      const validKinds: readonly CsvExportKind[] = [
+        'full_report',
+        'questions',
+        'leaderboard',
+        'summary',
+        'responses',
+      ];
+      const kind: CsvExportKind = (validKinds as readonly string[]).includes(rawKind)
+        ? (rawKind as CsvExportKind)
+        : 'full_report';
+      const includeDeleted = req.query.includeDeleted === '1';
+
+      const needsSummary =
+        kind === 'full_report' || kind === 'questions' || kind === 'leaderboard';
+      const needsSubmissions = kind === 'full_report' || kind === 'responses' || needsSummary;
+      const needsAggregates = kind === 'summary' || needsSummary;
+
+      const [participants, submissions, aggregates] = await Promise.all([
+        needsSummary
+          ? store.listParticipants(deck.id, sessionId)
+          : Promise.resolve([]),
+        needsSubmissions
+          ? store.getAllSubmissions(
+              deck.id,
+              sessionId,
+              kind === 'responses' ? slideId : undefined,
+            )
+          : Promise.resolve([]),
+        needsAggregates
+          ? store.getAggregates(deck.id, sessionId, deck.slides)
+          : Promise.resolve({}),
+      ]);
+
+      const summary = needsSummary
+        ? buildDeckResultsSummary({
+            deck,
+            sessionId,
+            participants,
+            submissions,
+            aggregates,
+          })
+        : undefined;
+
+      const sessionLabel =
+        deck.sessions.find((s) => s.id === sessionId)?.label ?? sessionId;
+
+      const csv = buildExportCsv({
+        deck,
+        sessionLabel,
+        kind,
+        slideId,
+        includeDeleted,
+        submissions,
+        aggregates,
+        summary,
+      });
+
+      const filename = buildCsvFilename(deck.title);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="mentilive-export.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(csv);
+    }),
+  );
+
+  // ───────────────────────────── Public Participant Routes (§19.4) ─────────────────────────────
+  app.get(
+    '/api/sessions/:code/state',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const room = await buildPublicRoomState(store, deck);
+      const etag = `"v${room.v}"`;
+
+      res.setHeader('Cache-Control', 'public, s-maxage=1, stale-while-revalidate=2');
+      res.setHeader('ETag', etag);
+
+      if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+
+      res.json({ ok: true, room });
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:code/join',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`join:${ip}`, LIMITS.joinPerMinPerIp, 60);
+        if (!rate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many join requests', {
+            retryAfterS: rate.retryAfterS,
+          });
+        }
+      }
+
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const body = (req.body ?? {}) as {
+        name?: unknown;
+        participantId?: unknown;
+        token?: unknown;
+      };
+      const nameCheck = validateParticipantName(body.name);
+      if (!nameCheck.ok) {
+        throw new AppError(nameCheck.code, nameCheck.message, { field: nameCheck.field });
+      }
+
+      const now = Date.now();
+      let pid: string | null = null;
+      let token: string | null = null;
+
+      if (typeof body.token === 'string' && body.token) {
+        const verified = verifyParticipantToken(body.token, deck.id, deck.activeSessionId);
+        if (verified.valid) {
+          pid = verified.pid;
+          token = body.token;
+        }
+      }
+
+      if (!pid || !token) {
+        pid = crypto.randomUUID();
+        token = signParticipantToken(pid, deck.id, deck.activeSessionId, now);
+      }
+
+      await store.addParticipant(deck.id, deck.activeSessionId, {
+        id: pid,
+        sessionId: deck.activeSessionId,
+        name: nameCheck.value,
+        joinedAt: now,
+        lastSeenAt: now,
+      });
+
+      const room = await buildPublicRoomState(store, deck);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        ok: true,
+        participantId: pid,
+        token,
+        name: nameCheck.value,
+        room,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:code/responses',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const ipRate = await store.hit(`subip:${ip}`, LIMITS.submitPerIpPerSec, 1);
+        if (!ipRate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many submissions from IP', {
+            retryAfterS: ipRate.retryAfterS,
+          });
+        }
+      }
+
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const token = extractBearerToken(req);
+      const verified = verifyParticipantToken(
+        token,
+        deck.id,
+        deck.activeSessionId,
+        deck.sessions.map((s) => s.id),
+      );
+      if (!verified.valid) {
+        throw new AppError(
+          verified.reason,
+          verified.reason === 'SESSION_RESET'
+            ? 'Session was reset; please rejoin'
+            : 'Invalid participant token',
+        );
+      }
+
+      if (!isLoopbackIp(ip)) {
+        const pRate = await store.hit(
+          `subp:${deck.id}:${verified.pid}`,
+          LIMITS.submitPerParticipantBurst,
+          1,
+        );
+        if (!pRate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Please slow down before submitting again', {
+            retryAfterS: pRate.retryAfterS,
+          });
+        }
+      }
+
+      if (!deck.live.isLive) {
+        throw new AppError('ROOM_NOT_LIVE', 'Presentation is not live');
+      }
+
+      const body = (req.body ?? {}) as {
+        slideId?: unknown;
+        clientSubmissionId?: unknown;
+        choiceIds?: unknown;
+        words?: unknown;
+      };
+
+      const activeSlide = deck.live.activeSlideId
+        ? deck.slides.find((s) => s.id === deck.live.activeSlideId) ?? null
+        : null;
+      if (!activeSlide || body.slideId !== activeSlide.id) {
+        throw new AppError('SLIDE_NOT_ACTIVE', 'This slide is no longer active');
+      }
+      if (activeSlide.state.votingLocked) {
+        throw new AppError('VOTING_LOCKED', 'Voting is currently locked');
+      }
+
+      const cidCheck = validateClientSubmissionId(body.clientSubmissionId);
+      if (!cidCheck.ok) {
+        throw new AppError(cidCheck.code, cidCheck.message, { field: cidCheck.field });
+      }
+
+      const participant = await store.getParticipant(
+        deck.id,
+        deck.activeSessionId,
+        verified.pid,
+      );
+      const participantName = participant?.name ?? 'Anonymous';
+
+      if (activeSlide.type === 'multiple_choice') {
+        const mcCheck = validateMultipleChoiceSubmission(activeSlide, body.choiceIds);
+        if (!mcCheck.ok) {
+          throw new AppError(mcCheck.code, mcCheck.message, { field: mcCheck.field });
+        }
+        const outcome = await store.submit({
+          deckId: deck.id,
+          sessionId: deck.activeSessionId,
+          slide: activeSlide,
+          participantId: verified.pid,
+          participantName,
+          clientSubmissionId: cidCheck.value,
+          showNamesInFeed: deck.settings.showNamesInFeed,
+          choiceIds: mcCheck.value,
+          slideActivatedAt: deck.live.slideActivatedAt,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+        return;
+      }
+
+      const wcCheck = validateWordCloudSubmission(activeSlide, body.words);
+      if (!wcCheck.ok) {
+        throw new AppError(wcCheck.code, wcCheck.message, { field: wcCheck.field });
+      }
+      const outcome = await store.submit({
+        deckId: deck.id,
+        sessionId: deck.activeSessionId,
+        slide: activeSlide,
+        participantId: verified.pid,
+        participantName,
+        clientSubmissionId: cidCheck.value,
+        showNamesInFeed: deck.settings.showNamesInFeed,
+        words: wcCheck.value,
+        slideActivatedAt: deck.live.slideActivatedAt,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(outcome.idempotentReplay ? 200 : 201).json(outcome.response);
+    }),
+  );
+
+  app.get(
+    '/api/sessions/:code/me',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const token = extractBearerToken(req);
+      const verified = verifyParticipantToken(
+        token,
+        deck.id,
+        deck.activeSessionId,
+        deck.sessions.map((s) => s.id),
+      );
+      if (!verified.valid) {
+        throw new AppError(
+          verified.reason,
+          verified.reason === 'SESSION_RESET'
+            ? 'Session was reset; please rejoin'
+            : 'Invalid participant token',
+        );
+      }
+
+      const participant = await store.getParticipant(
+        deck.id,
+        deck.activeSessionId,
+        verified.pid,
+      );
+      const targetSlideId =
+        typeof req.query.slideId === 'string' && req.query.slideId
+          ? req.query.slideId
+          : deck.live.activeSlideId;
+      const slide = targetSlideId
+        ? deck.slides.find((s) => s.id === targetSlideId) ?? null
+        : null;
+
+      const slideStatus = slide
+        ? await store.getMySlideStatus(deck.id, deck.activeSessionId, slide, verified.pid)
+        : undefined;
+
+      const body: MeResponse = {
+        ok: true,
+        participantId: verified.pid,
+        name: participant?.name ?? 'Anonymous',
+        ...(slideStatus ? { slideStatus } : {}),
+      };
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(body);
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:code/ping',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const code = parseRoomCode(req.params.code ?? '');
+      if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deckId = await store.getDeckIdByCode(code);
+      if (!deckId) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+      const deck = await store.getDeck(deckId);
+      if (!deck) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
+
+      const token = extractBearerToken(req);
+      const verified = verifyParticipantToken(
+        token,
+        deck.id,
+        deck.activeSessionId,
+        deck.sessions.map((s) => s.id),
+      );
+      if (!verified.valid) {
+        throw new AppError(
+          verified.reason,
+          verified.reason === 'SESSION_RESET'
+            ? 'Session was reset; please rejoin'
+            : 'Invalid participant token',
+        );
+      }
+
+      await store.touchOnline(deck.id, verified.pid);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(204).end();
+    }),
+  );
+
+  // Unknown API routes -> 404 JSON
+  app.use('/api', (_req, _res, next) => {
+    next(new AppError('BAD_REQUEST', 'API endpoint not found', { status: 404 }));
+  });
+
+  // Error middleware mapping all errors to ApiErrorBody
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      if (err.retryAfterS !== undefined) {
+        res.setHeader('Retry-After', String(err.retryAfterS));
+      }
+      res.status(err.status).json(err.toBody());
+      return;
+    }
+
+    const e = err as { type?: string; status?: number; message?: string };
+    if (e?.type === 'entity.too.large' || e?.status === 413) {
+      const body = new AppError('PAYLOAD_TOO_LARGE', 'Request payload too large').toBody();
+      res.status(413).json(body);
+      return;
+    }
+    if (err instanceof SyntaxError || e?.type === 'entity.parse.failed') {
+      const body = new AppError('INVALID_JSON', 'Invalid JSON body').toBody();
+      res.status(400).json(body);
+      return;
+    }
+
+    console.error('[server] unhandled error:', err);
+    const body = new AppError('INTERNAL', 'Internal server error').toBody();
+    res.status(500).json(body);
+  });
+
+  return app;
+}

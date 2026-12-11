@@ -1,0 +1,148 @@
+import type {
+  Deck,
+  DeckId,
+  DeckSummary,
+  FeedItem,
+  MySlideStatus,
+  OptionId,
+  Participant,
+  ParticipantId,
+  RoomCode,
+  SessionId,
+  Slide,
+  SlideAggregate,
+  SlideId,
+  StorageMode,
+  SubmissionId,
+  SubmissionRecord,
+  SubmitResponse,
+  WordEntry,
+} from '../../shared/types.js';
+
+export interface SubmitCommand {
+  deckId: DeckId;
+  sessionId: SessionId;
+  slide: Slide;
+  participantId: ParticipantId;
+  participantName: string;
+  clientSubmissionId: string;
+  showNamesInFeed: boolean;
+  choiceIds?: OptionId[];
+  words?: WordEntry[];
+  submittedAt?: number;
+  slideActivatedAt?: number | null;
+  responseMs?: number;
+}
+
+export interface SubmitOutcome {
+  idempotentReplay: boolean;
+  response: SubmitResponse;
+  record?: SubmissionRecord;
+}
+
+export interface SubmissionQuery {
+  deckId: DeckId;
+  sessionId: SessionId;
+  slideId?: SlideId;
+  q?: string;
+  cursor?: string;
+  limit: number;
+  slidesById?: Map<SlideId, Slide>;
+}
+
+export interface WordRespondentsResult {
+  key: string;
+  text: string;
+  count: number;
+  names: string[];
+}
+
+export interface SessionStats {
+  responseCount: number;
+  participantCount: number;
+}
+
+export interface DataStore {
+  readonly mode: StorageMode;
+  readonly persistent: boolean;
+
+  seedIfEmpty(): Promise<void>;
+
+  // Decks
+  listDecks(): Promise<DeckSummary[]>;
+  getDeck(id: DeckId): Promise<Deck | null>;
+  getDeckIdByCode(code: RoomCode): Promise<DeckId | null>;
+  saveDeck(deck: Deck, expectedVersion?: number): Promise<Deck>;
+  deleteDeck(id: DeckId): Promise<void>;
+  bumpVersion(deckId: DeckId): Promise<number>;
+
+  // Participants & submissions
+  addParticipant(deckId: DeckId, sessionId: SessionId, p: Participant): Promise<void>;
+  renameParticipant(
+    deckId: DeckId,
+    sessionId: SessionId,
+    pid: ParticipantId,
+    name: string,
+  ): Promise<void>;
+  getParticipant(
+    deckId: DeckId,
+    sessionId: SessionId,
+    pid: ParticipantId,
+  ): Promise<Participant | null>;
+  listParticipants(deckId: DeckId, sessionId: SessionId): Promise<Participant[]>;
+  getMySlideStatus(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: Slide,
+    pid: ParticipantId,
+  ): Promise<MySlideStatus>;
+  submit(input: SubmitCommand): Promise<SubmitOutcome>;
+  deleteSubmission(
+    deckId: DeckId,
+    sessionId: SessionId,
+    id: SubmissionId,
+    slidesById?: Map<SlideId, Slide>,
+  ): Promise<{ deleted: boolean; aggregate: SlideAggregate | null }>;
+  resetSlide(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slide: Slide,
+  ): Promise<SlideAggregate>;
+
+  // Reads
+  getVersion(deckId: DeckId): Promise<number>;
+  getAggregates(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slides: Slide[],
+  ): Promise<Record<SlideId, SlideAggregate>>;
+  getFeed(deckId: DeckId, sessionId: SessionId, limit: number): Promise<FeedItem[]>;
+  listSubmissions(
+    q: SubmissionQuery,
+  ): Promise<{ items: SubmissionRecord[]; nextCursor: string | null; total: number }>;
+  getAllSubmissions(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId?: SlideId,
+  ): Promise<SubmissionRecord[]>;
+  getWordRespondents(
+    deckId: DeckId,
+    sessionId: SessionId,
+    slideId: SlideId,
+    key: string,
+  ): Promise<WordRespondentsResult>;
+  countParticipants(deckId: DeckId, sessionId: SessionId): Promise<number>;
+  getSessionStats(
+    deckId: DeckId,
+    sessionIds: SessionId[],
+  ): Promise<Record<SessionId, SessionStats>>;
+  touchOnline(deckId: DeckId, pid: ParticipantId): Promise<void>;
+  countOnline(deckId: DeckId, windowMs: number): Promise<number>;
+
+  // Rate limiting
+  hit(
+    bucketKey: string,
+    limit: number,
+    windowS: number,
+  ): Promise<{ allowed: boolean; retryAfterS: number }>;
+}
