@@ -58,11 +58,11 @@ export const LIMITS = {
   passwordMax: 128,
   emailMax: 120,
 
-  // Rate limits
-  joinPerMinPerIp: 30,
+  // Rate limits (NAT-friendly for campus / conference Wi-Fi where hundreds share 1 IP)
+  joinPerMinPerIp: 2000,
   submitPerParticipantBurst: 5,
   submitPerParticipantPerSec: 1,
-  submitPerIpPerSec: 60,
+  submitPerIpPerSec: 500,
   adminLoginPerMinPerIp: 5,
 } as const;
 
