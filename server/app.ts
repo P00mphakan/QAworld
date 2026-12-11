@@ -1927,27 +1927,18 @@ async function resolveOwnedFolderId(
           !targetSlide.state.quizStartedAt &&
           !targetSlide.state.answerRevealed
         ) {
-          const anotherQuizAlreadyStarted = deck.slides.some(
-            (s) =>
-              s.id !== targetSlide.id &&
-              isScoredSlide(s) &&
-              (Boolean(s.state.quizStartedAt) || Boolean(s.state.answerRevealed)),
-          );
-          if (anotherQuizAlreadyStarted) {
-            // Players are already in the quiz: immediately start THIS slide's own timerSeconds!
-            targetSlide.state.quizPhase = 'running';
-            targetSlide.state.votingLocked = false;
-            targetSlide.state.answerRevealed = false;
-            targetSlide.state.quizStartedAt = now;
-            targetSlide.state.quizEndsAt =
-              targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
-                ? now + targetSlide.settings.timerSeconds * 1000
-                : null;
-            deck.live.slideActivatedAt = now;
-            changed = true;
-          } else if (maybeEnterQuizLobby(targetSlide)) {
-            changed = true;
-          }
+          // Presenter navigated to a scored/quiz slide during presentation:
+          // Immediately show the question on all clients & start THIS slide's exact timerSeconds!
+          targetSlide.state.quizPhase = 'running';
+          targetSlide.state.votingLocked = false;
+          targetSlide.state.answerRevealed = false;
+          targetSlide.state.quizStartedAt = now;
+          targetSlide.state.quizEndsAt =
+            targetSlide.type === 'select_answer' || targetSlide.type === 'type_answer'
+              ? now + targetSlide.settings.timerSeconds * 1000
+              : null;
+          deck.live.slideActivatedAt = now;
+          changed = true;
         }
         if (typeof body.votingLocked === 'boolean') {
           if (targetSlide.state.votingLocked !== body.votingLocked) {
