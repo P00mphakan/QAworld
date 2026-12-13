@@ -28,7 +28,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
-import { PROJECT_TEMPLATES, type TemplateId } from '../../shared/templates.js';
+import {
+  PROJECT_TEMPLATES,
+  SLIDE_TYPE_LABELS,
+  type TemplateId,
+} from '../../shared/templates.js';
 import type {
   Deck,
   DeckId,
@@ -108,9 +112,31 @@ export default function ProjectsPage() {
   const [newDialogOpen, setNewDialogOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newFolderId, setNewFolderId] = useState<FolderId | ''>('');
-  const [withStarterSlides, setWithStarterSlides] = useState(true);
+  const [newTemplateId, setNewTemplateId] = useState<TemplateId | ''>('');
   const [creating, setCreating] = useState(false);
   const [creatingTemplateId, setCreatingTemplateId] = useState<TemplateId | null>(null);
+  const [templatesCollapsed, setTemplatesCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('dentqalive_templates_collapsed');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+
+  const toggleTemplatesCollapsed = () => {
+    setTemplatesCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('dentqalive_templates_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // New / Rename / Delete folder dialogs
   const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
@@ -354,7 +380,7 @@ export default function ProjectsPage() {
     (defaultFolderId?: FolderId | null) => {
       setNewTitle('');
       setNewFolderId(defaultFolderId ?? activeFolderId ?? '');
-      setWithStarterSlides(true);
+      setNewTemplateId('');
       setNewDialogOpen(true);
     },
     [activeFolderId],
@@ -419,13 +445,22 @@ export default function ProjectsPage() {
     e.preventDefault();
     setCreating(true);
     try {
-      const res = await api.createDeck({
-        title: newTitle.trim() || 'โปรเจกต์ใหม่ · Untitled',
-        withStarterSlides,
-        folderId: newFolderId || null,
-      });
+      const res = await api.createDeck(
+        newTemplateId
+          ? {
+              ...(newTitle.trim() ? { title: newTitle.trim() } : {}),
+              templateId: newTemplateId,
+              folderId: newFolderId || null,
+            }
+          : {
+              title: newTitle.trim() || 'โปรเจกต์ใหม่ · Untitled',
+              withStarterSlides: false,
+              folderId: newFolderId || null,
+            },
+      );
       setNewDialogOpen(false);
       setNewTitle('');
+      setNewTemplateId('');
       navigate(`/edit/${res.deck.id}`);
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : 'สร้างโปรเจกต์ไม่สำเร็จ', 'danger');
@@ -1269,6 +1304,9 @@ export default function ProjectsPage() {
                 creatingTemplateId={creatingTemplateId}
                 onUseTemplate={(tplId) => void handleCreateFromTemplate(tplId)}
                 onViewAll={() => setNavFilter('templates')}
+                collapsible
+                collapsed={templatesCollapsed}
+                onToggleCollapse={toggleTemplatesCollapsed}
               />
             </div>
           )}
@@ -1484,60 +1522,135 @@ export default function ProjectsPage() {
         open={newDialogOpen}
         onClose={() => setNewDialogOpen(false)}
         title="สร้างโปรเจกต์ใหม่ · New Project"
-        className="w-[440px]"
+        className="w-[540px]"
         bodyClassName="p-6"
       >
         <form onSubmit={(e) => void handleCreateProject(e)} className="mt-4 space-y-4">
-          <div>
-            <label
-              htmlFor="new-project-title"
-              className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
-            >
-              ชื่อโปรเจกต์
-            </label>
-            <input
-              id="new-project-title"
-              type="text"
-              autoFocus
-              maxLength={120}
-              placeholder="Name Project"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              className="ml-field-input w-full text-sm"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="new-project-title"
+                className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
+              >
+                ชื่อโปรเจกต์
+              </label>
+              <input
+                id="new-project-title"
+                type="text"
+                autoFocus
+                maxLength={120}
+                placeholder="Name Project"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                className="ml-field-input w-full text-sm"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-project-folder"
+                className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
+              >
+                ตำแหน่งที่เก็บ · Folder
+              </label>
+              <select
+                id="new-project-folder"
+                value={newFolderId}
+                onChange={(e) => setNewFolderId(e.target.value)}
+                className="ml-field-input w-full text-sm cursor-pointer"
+              >
+                <option value="">นอกโฟลเดอร์ (หน้าหลัก / Root)</option>
+                {folders.map((folder) => (
+                  <option key={folder.id} value={folder.id}>
+                    📁 {folder.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="new-project-folder"
-              className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
-            >
-              ตำแหน่งที่เก็บ · Folder
-            </label>
-            <select
-              id="new-project-folder"
-              value={newFolderId}
-              onChange={(e) => setNewFolderId(e.target.value)}
-              className="ml-field-input w-full text-sm cursor-pointer"
-            >
-              <option value="">นอกโฟลเดอร์ (หน้าหลัก / Root)</option>
-              {folders.map((folder) => (
-                <option key={folder.id} value={folder.id}>
-                  📁 {folder.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-[var(--ml-ink)]">
+                สร้างจากเทมเพลต · Start from Template
+              </span>
+              <span className="text-xs text-[var(--ml-muted)]">
+                {newTemplateId ? 'ใช้เทมเพลตที่เลือก' : 'เริ่มจากหน้าว่าง'}
+              </span>
+            </div>
 
-          <label className="flex items-start gap-2.5 text-sm text-[var(--ml-ink)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={withStarterSlides}
-              onChange={(e) => setWithStarterSlides(e.target.checked)}
-              className="mt-1 w-4 h-4 accent-[var(--ml-primary)]"
-            />
-            <span>เริ่มด้วยสไลด์ตัวอย่าง (Word Cloud + Multiple Choice)</span>
-          </label>
+            <div className="grid grid-cols-1 gap-2 max-h-[260px] overflow-y-auto pr-0.5">
+              <button
+                type="button"
+                onClick={() => setNewTemplateId('')}
+                className={`w-full rounded-xl border p-3 text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                  newTemplateId === ''
+                    ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/50 ring-1 ring-[var(--ml-primary)]'
+                    : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]/60'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--ml-ink)]">
+                    Blank Project · โปรเจกต์ว่าง
+                  </div>
+                  <div className="text-xs text-[var(--ml-muted)]">
+                    เริ่มสร้างสไลด์ใหม่เองตั้งแต่ต้น
+                  </div>
+                </div>
+                {newTemplateId === '' && (
+                  <Check className="w-4 h-4 text-[var(--ml-primary)] shrink-0" aria-hidden="true" />
+                )}
+              </button>
+
+              {PROJECT_TEMPLATES.map((tpl) => {
+                const selected = newTemplateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => setNewTemplateId(tpl.id)}
+                    className={`w-full rounded-xl border p-3 text-left transition-all cursor-pointer space-y-1.5 ${
+                      selected
+                        ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/50 ring-1 ring-[var(--ml-primary)]'
+                        : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-semibold text-[var(--ml-ink)] truncate">
+                          {tpl.title}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${tpl.accentBg} ${tpl.accentText}`}
+                        >
+                          {tpl.slideTypes.length} สไลด์
+                        </span>
+                      </div>
+                      {selected && (
+                        <Check
+                          className="w-4 h-4 text-[var(--ml-primary)] shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <div className="text-xs text-[var(--ml-muted)] line-clamp-1">
+                      {tpl.subtitle}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {tpl.slideTypes.map((st, idx) => (
+                        <span
+                          key={`${tpl.id}-${st}-${idx}`}
+                          className="px-1.5 py-0.5 rounded bg-[var(--ml-workspace)] text-[var(--ml-ink-2)] text-[10px] font-medium"
+                        >
+                          {SLIDE_TYPE_LABELS[st]}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <button
