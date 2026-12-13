@@ -542,7 +542,7 @@ function isValidImageUrl(url: string): boolean {
   return (
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url) ||
     /^https?:\/\/\S+$/i.test(url) ||
-    url.startsWith('/')
+    /^\/(?!\/)/.test(url)
   );
 }
 

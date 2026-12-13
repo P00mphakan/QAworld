@@ -842,23 +842,14 @@ export class MemoryFileStore implements DataStore {
     return u ? { ...u } : null;
   }
 
-  async searchUsers(query: string, limit = 10): Promise<UserAccount[]> {
+  async searchUsers(query: string, _limit = 10): Promise<UserAccount[]> {
     await this.ensureInitialized();
     const q = query.trim().toLowerCase();
-    const max = Math.max(1, Math.min(20, limit));
-    const matches: UserAccount[] = [];
-    for (const u of this.usersById.values()) {
-      if (
-        !q ||
-        u.email.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q) ||
-        u.displayName.toLowerCase().includes(q)
-      ) {
-        matches.push(this.toPublicUser(u));
-        if (matches.length >= max) break;
-      }
-    }
-    return matches;
+    if (q.length < 3) return [];
+    const uid = this.userIdByEmail.get(q) ?? this.userIdByUsername.get(q);
+    if (!uid) return [];
+    const u = this.usersById.get(uid);
+    return u ? [this.toPublicUser(u)] : [];
   }
 
   async allRoomCodes(): Promise<Set<RoomCode>> {

@@ -191,6 +191,13 @@ function isLoopbackIp(ip: string): boolean {
   );
 }
 
+function isSecureRequest(req: Request): boolean {
+  const xfp = req.headers['x-forwarded-proto'];
+  const protoHttps =
+    typeof xfp === 'string' && xfp.split(',')[0]?.trim().toLowerCase() === 'https';
+  return Boolean(process.env.VERCEL || req.secure || protoHttps);
+}
+
 function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie;
   const out: Record<string, string> = {};
@@ -200,7 +207,12 @@ function parseCookies(req: Request): Record<string, string> {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
   }
   return out;
 }
@@ -216,11 +228,10 @@ function checkAdmin(req: Request): {
 } {
   const pin = getAdminPin();
   if (!pin) {
-    const ip = getClientIp(req);
     return {
-      isAdmin: true,
-      pinRequired: false,
-      via: !process.env.VERCEL && isLoopbackIp(ip) ? 'loopback' : null,
+      isAdmin: false,
+      pinRequired: true,
+      via: null,
     };
   }
   const cookies = parseCookies(req);
@@ -313,17 +324,18 @@ async function deriveUniqueUsername(email: string, store: DataStore): Promise<st
 
 function setUserCookie(req: Request, res: Response, userId: string): void {
   const token = signUserCookie(userId);
-  const secureFlag = process.env.VERCEL || req.secure ? '; Secure' : '';
+  const secureFlag = isSecureRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
     `${USER_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${USER_COOKIE_TTL_S}${secureFlag}`,
   );
 }
 
-function clearUserCookie(res: Response): void {
+function clearUserCookie(req: Request, res: Response): void {
+  const secureFlag = isSecureRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${USER_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+    `${USER_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
   );
 }
 
@@ -689,6 +701,39 @@ export function createApp(): express.Express {
     next();
   });
 
+  // Same-origin CSRF check on mutating /api/* requests when Origin header is present
+  const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+  app.use((req, _res, next) => {
+    if (req.path.startsWith('/api/') && MUTATING_METHODS.has(req.method)) {
+      const origin = req.headers.origin;
+      if (typeof origin === 'string' && origin.trim()) {
+        let originHost = '';
+        try {
+          originHost = new URL(origin).host.toLowerCase();
+        } catch {
+          next(new AppError('FORBIDDEN', 'Invalid Origin header'));
+          return;
+        }
+        const allowedHosts = new Set<string>();
+        if (typeof req.headers.host === 'string' && req.headers.host.trim()) {
+          allowedHosts.add(req.headers.host.trim().toLowerCase());
+        }
+        if (process.env.VERCEL || process.env.TRUST_PROXY === 'true') {
+          const xfh = req.headers['x-forwarded-host'];
+          if (typeof xfh === 'string' && xfh.trim()) {
+            const first = xfh.split(',')[0]?.trim().toLowerCase();
+            if (first) allowedHosts.add(first);
+          }
+        }
+        if (!originHost || !allowedHosts.has(originHost)) {
+          next(new AppError('FORBIDDEN', 'Cross-origin request rejected'));
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   const participantJson = express.json({ limit: '2kb' });
   const adminJson = express.json({ limit: LIMITS.adminBodyMaxBytes });
 
@@ -761,6 +806,15 @@ export function createApp(): express.Express {
     '/api/auth/signup',
     ah(async (req, res) => {
       const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`signup:${ip}`, 10, 3600);
+        if (!rate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many signup attempts', {
+            retryAfterS: rate.retryAfterS,
+          });
+        }
+      }
       const body = (req.body ?? {}) as {
         email?: unknown;
         username?: unknown;
@@ -822,7 +876,7 @@ export function createApp(): express.Express {
       const store = await getReadyStore();
       const ip = getClientIp(req);
       if (!isLoopbackIp(ip)) {
-        const rate = await store.hit(`userlogin:${ip}`, 20, 60);
+        const rate = await store.hit(`userlogin:${ip}`, 20, 900);
         if (!rate.allowed) {
           throw new AppError('RATE_LIMITED', 'Too many login attempts', {
             retryAfterS: rate.retryAfterS,
@@ -857,8 +911,8 @@ export function createApp(): express.Express {
     }),
   );
 
-  app.post('/api/auth/logout', (_req, res) => {
-    clearUserCookie(res);
+  app.post('/api/auth/logout', (req, res) => {
+    clearUserCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -866,9 +920,15 @@ export function createApp(): express.Express {
     '/api/users/search',
     ah(async (req, res) => {
       const store = await getReadyStore();
-      await requireAuth(req, store);
-      const q = typeof req.query.q === 'string' ? req.query.q : '';
-      const users = await store.searchUsers(q, 10);
+      const user = await requireAuth(req, store);
+      const rate = await store.hit(`usearch:${user.id}`, 30, 60);
+      if (!rate.allowed) {
+        throw new AppError('RATE_LIMITED', 'Too many search requests', {
+          retryAfterS: rate.retryAfterS,
+        });
+      }
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const users = q.length >= 3 ? await store.searchUsers(q, 10) : [];
       const body: UserSearchResponse = { ok: true, users };
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
@@ -904,14 +964,7 @@ export function createApp(): express.Express {
 
       const expectedPin = getAdminPin();
       if (!expectedPin) {
-        const body: AdminMeResponse = {
-          ok: true,
-          isAdmin: true,
-          pinRequired: false,
-          via: !process.env.VERCEL && isLoopbackIp(ip) ? 'loopback' : null,
-        };
-        res.json(body);
-        return;
+        throw new AppError('FORBIDDEN', 'Admin PIN is not configured');
       }
 
       const pin = (req.body as { pin?: unknown } | undefined)?.pin;
@@ -920,7 +973,7 @@ export function createApp(): express.Express {
       }
 
       const token = signAdminCookie(expectedPin);
-      const secureFlag = process.env.VERCEL || req.secure ? '; Secure' : '';
+      const secureFlag = isSecureRequest(req) ? '; Secure' : '';
       res.setHeader(
         'Set-Cookie',
         `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${ADMIN_COOKIE_TTL_S}${secureFlag}`,
@@ -935,10 +988,11 @@ export function createApp(): express.Express {
     }),
   );
 
-  app.post('/api/admin/logout', (_req, res) => {
+  app.post('/api/admin/logout', (req, res) => {
+    const secureFlag = isSecureRequest(req) ? '; Secure' : '';
     res.setHeader(
       'Set-Cookie',
-      `${ADMIN_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      `${ADMIN_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
     );
     res.json({ ok: true });
   });
@@ -1176,7 +1230,7 @@ async function resolveOwnedFolderId(
     ah(async (req, res) => {
       const store = await getReadyStore();
       const user = await requireAuth(req, store);
-      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+      const { deck, isOwner } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const expectedVersion = parseExpectedVersion(req);
       const body = (req.body ?? {}) as {
@@ -1195,6 +1249,9 @@ async function resolveOwnedFolderId(
 
       let movedDetail: string | null = null;
       if (body.folderId !== undefined) {
+        if (!isOwner) {
+          throw new AppError('FORBIDDEN', 'Only the project owner can change project folder');
+        }
         const prevFolderId = deck.folderId ?? null;
         const resolved = await resolveOwnedFolderId(store, user.id, body.folderId);
         if (resolved.folderId !== prevFolderId) {
@@ -1352,7 +1409,7 @@ async function resolveOwnedFolderId(
     ah(async (req, res) => {
       const store = await getReadyStore();
       const user = await requireAuth(req, store);
-      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
+      const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id, true);
 
       const identifier = (req.body as { identifier?: unknown } | undefined)?.identifier;
       if (typeof identifier !== 'string' || !identifier.trim()) {
@@ -2324,6 +2381,12 @@ async function resolveOwnedFolderId(
     ah(async (req, res) => {
       const store = await getReadyStore();
       const user = await requireAuth(req, store);
+      const rate = await store.hit(`demo:${user.id}`, 5, 60);
+      if (!rate.allowed) {
+        throw new AppError('RATE_LIMITED', 'Too many demo generation requests', {
+          retryAfterS: rate.retryAfterS,
+        });
+      }
       const { deck } = await requireDeckAccess(store, req.params.deckId!, user.id);
 
       const slide = deck.slides.find((s) => s.id === req.params.slideId);
@@ -3156,6 +3219,15 @@ async function resolveOwnedFolderId(
     '/api/sessions/:code/react',
     ah(async (req, res) => {
       const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`react:${ip}`, 60, 60);
+        if (!rate.allowed) {
+          throw new AppError('RATE_LIMITED', 'Too many reaction requests', {
+            retryAfterS: rate.retryAfterS,
+          });
+        }
+      }
       const code = parseRoomCode(req.params.code ?? '');
       if (!code) throw new AppError('ROOM_NOT_FOUND', 'Room not found');
       const deckId = await store.getDeckIdByCode(code);

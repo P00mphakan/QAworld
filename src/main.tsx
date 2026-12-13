@@ -14,6 +14,22 @@ import '@fontsource/sarabun/thai-700.css';
 import './index.css';
 
 import { App } from './App.js';
+import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
+
+const PRELOAD_RELOAD_KEY = 'ml:vite-preload-reloaded';
+
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    if (sessionStorage.getItem(PRELOAD_RELOAD_KEY) === '1') {
+      return;
+    }
+    sessionStorage.setItem(PRELOAD_RELOAD_KEY, '1');
+  } catch {
+    // Proceed with single reload attempt if sessionStorage is unavailable
+  }
+  event.preventDefault();
+  window.location.reload();
+});
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -22,8 +38,10 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </ErrorBoundary>
   </StrictMode>,
 );

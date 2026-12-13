@@ -1028,30 +1028,22 @@ export class UpstashRedisStore implements DataStore {
     return raw ? (JSON.parse(raw) as StoredUser) : null;
   }
 
-  async searchUsers(query: string, limit = 10): Promise<UserAccount[]> {
+  async searchUsers(query: string, _limit = 10): Promise<UserAccount[]> {
     const q = query.trim().toLowerCase();
-    const max = Math.max(1, Math.min(20, limit));
-    const kv = await this.cmd<string[]>(['HGETALL', this.kUsers()]);
-    const matches: UserAccount[] = [];
-    for (let i = 1; i < kv.length; i += 2) {
-      const raw = kv[i];
-      if (!raw) continue;
-      try {
-        const u = JSON.parse(raw) as StoredUser;
-        if (
-          !q ||
-          u.email.toLowerCase().includes(q) ||
-          u.username.toLowerCase().includes(q) ||
-          u.displayName.toLowerCase().includes(q)
-        ) {
-          matches.push(this.toPublicUser(u));
-          if (matches.length >= max) break;
-        }
-      } catch {
-        // Ignore
-      }
+    if (q.length < 3) return [];
+    const [byEmail, byUname] = await this.pipeline([
+      ['HGET', this.kEmailIdx(), q],
+      ['HGET', this.kUnameIdx(), q],
+    ]);
+    const uid = (byEmail as string | null) || (byUname as string | null);
+    if (!uid) return [];
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), uid]);
+    if (!raw) return [];
+    try {
+      return [this.toPublicUser(JSON.parse(raw) as StoredUser)];
+    } catch {
+      return [];
     }
-    return matches;
   }
 
   async allRoomCodes(): Promise<Set<RoomCode>> {

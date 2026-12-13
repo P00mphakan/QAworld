@@ -4,16 +4,14 @@ import path from 'node:path';
 import type { DeckId, ParticipantId, SessionId, UserId } from '../shared/types.js';
 
 let cachedSecret: string | null = null;
+let warnedFallbackSecret = false;
 
 function resolveDataDir(): string {
   return process.env.DATA_DIR?.trim() || path.resolve(process.cwd(), 'data');
 }
 
 function deriveFallbackSecret(): string {
-  const seed =
-    process.env.VERCEL_PROJECT_ID ||
-    process.env.VERCEL_URL ||
-    'mentilive-vercel-secret';
+  const seed = process.env.VERCEL_PROJECT_ID || 'mentilive-vercel-secret';
   return crypto
     .createHash('sha256')
     .update(`mentilive-hmac:${seed}`)
@@ -22,17 +20,29 @@ function deriveFallbackSecret(): string {
 
 /**
  * Resolves the HMAC secret:
- * 1. `process.env.MENTI_SECRET`
+ * 1. `process.env.MENTI_SECRET` (required to be >=32 chars in production; fail-closed if `REQUIRE_MENTI_SECRET=true`)
  * 2. Local `DATA_DIR/secret.json` (created with 0600 when writable)
- * 3. Deterministic runtime fallback derived from VERCEL_PROJECT_ID / VERCEL_URL / constant
+ * 3. Deterministic runtime fallback derived from VERCEL_PROJECT_ID / constant (with loud warning on Vercel)
  */
 export function getHmacSecret(): string {
   if (cachedSecret) return cachedSecret;
 
+  const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
   const envSecret = process.env.MENTI_SECRET?.trim();
   if (envSecret) {
+    if (isProd && envSecret.length < 32) {
+      throw new Error(
+        '[SECURITY] MENTI_SECRET must be at least 32 characters in production',
+      );
+    }
     cachedSecret = envSecret;
     return cachedSecret;
+  }
+
+  if (process.env.REQUIRE_MENTI_SECRET === 'true') {
+    throw new Error(
+      '[SECURITY] MENTI_SECRET is required when REQUIRE_MENTI_SECRET=true',
+    );
   }
 
   if (!process.env.VERCEL) {
@@ -58,6 +68,11 @@ export function getHmacSecret(): string {
     } catch {
       // Read-only filesystem or permission issue: fall back safely without crashing.
     }
+  } else if (!warnedFallbackSecret) {
+    warnedFallbackSecret = true;
+    console.error(
+      '[SECURITY] MENTI_SECRET is not set on Vercel; falling back to deterministic secret. Configure a >=32-char MENTI_SECRET and REQUIRE_MENTI_SECRET=true before production launch.',
+    );
   }
 
   cachedSecret = deriveFallbackSecret();
@@ -68,8 +83,7 @@ function hmacSign(payload: string): string {
   return crypto
     .createHmac('sha256', getHmacSecret())
     .update(payload)
-    .digest('base64url')
-    .slice(0, 22);
+    .digest('base64url');
 }
 
 function safeEqualText(a: string, b: string): boolean {

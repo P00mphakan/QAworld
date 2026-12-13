@@ -33,17 +33,37 @@ export function alignUrlPort(candidateUrl: string): string {
   }
 }
 
+export function isVercelHost(hostname: string = window.location.hostname): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'vercel.app' || lower.endsWith('.vercel.app');
+}
+
 /**
  * Computes the effective join base URL:
- * 1. Presenter's localStorage override if set
- * 2. If not loopback (e.g. https://qaworld.vercel.app or already opened via LAN IP), use location.origin
+ * 1. Presenter's localStorage override if set (ignored on custom production domains if it points to *.vercel.app)
+ * 2. If not loopback (e.g. production domain or already opened via LAN IP), use location.origin
  * 3. Else use server-detected preferredBaseUrl aligned to location.port (handles Vite :5173 vs Node :3000)
  * 4. Fallback to location.origin
  */
 export function resolveJoinBaseUrl(serverInfo: ServerInfoResponse | null): string {
   const override = getBaseUrlOverride();
   if (override) {
-    return normalizeBaseUrl(override);
+    const normalized = normalizeBaseUrl(override);
+    const onCustomDomain = !isLoopbackHost() && !isVercelHost();
+    let ignoreOverride = false;
+    if (onCustomDomain) {
+      try {
+        const parsed = new URL(normalized);
+        if (isVercelHost(parsed.hostname)) {
+          ignoreOverride = true;
+        }
+      } catch {
+        // Keep normalized fallback below if unparseable
+      }
+    }
+    if (!ignoreOverride) {
+      return normalized;
+    }
   }
 
   if (!isLoopbackHost()) {

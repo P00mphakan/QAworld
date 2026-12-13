@@ -99,7 +99,7 @@ export function CollaborateDialog({
   useEffect(() => {
     if (!open || tab !== 'members') return;
     const q = identifier.trim();
-    if (q.length < 2) {
+    if (q.length < 3) {
       setSearchResults([]);
       return;
     }
@@ -228,7 +228,7 @@ export function CollaborateDialog({
               htmlFor="collab-identifier"
               className="block text-xs font-semibold text-[var(--ml-ink-2)]"
             >
-              เพิ่มสมาชิกที่ลงทะเบียนแล้วในระบบ (ค้นหาด้วยอีเมลหรือชื่อผู้ใช้)
+              พิมพ์อีเมลหรือชื่อผู้ใช้ (ตรงตัว) เพื่อเชิญสมาชิก
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -244,7 +244,7 @@ export function CollaborateDialog({
                     setIdentifier(e.target.value);
                     setError(null);
                   }}
-                  placeholder="อีเมล หรือ @username ของสมาชิก…"
+                  placeholder="พิมพ์อีเมลหรือชื่อผู้ใช้ (ตรงตัว) เพื่อเชิญสมาชิก"
                   className="ml-field-input w-full pl-9 text-sm"
                 />
               </div>
