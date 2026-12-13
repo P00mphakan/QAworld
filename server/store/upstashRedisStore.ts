@@ -1196,7 +1196,7 @@ export class UpstashRedisStore implements DataStore {
     const raw = await this.cmd<string | null>(['GET', this.kDeck(id)]);
     if (!raw) return null;
     const deck = JSON.parse(raw) as Deck;
-    this.cacheSet(ck, deck);
+    this.cacheSet(ck, deck, 200);
     return structuredClone(deck);
   }
 
@@ -1206,7 +1206,7 @@ export class UpstashRedisStore implements DataStore {
     if (hit !== undefined) return hit;
     const id = await this.cmd<string | null>(['GET', this.kCode(code)]);
     if (!id) return null;
-    this.cacheSet(ck, id);
+    this.cacheSet(ck, id, 15_000);
     return id;
   }
 
@@ -1242,8 +1242,8 @@ export class UpstashRedisStore implements DataStore {
     }
     await this.pipeline(pipe);
     this.cacheDel(`d:${deck.id}`);
-    this.cacheSet(`d:${deck.id}`, structuredClone(deck));
-    this.cacheSet(`c:${deck.roomCode}`, deck.id);
+    this.cacheSet(`d:${deck.id}`, structuredClone(deck), 200);
+    this.cacheSet(`c:${deck.roomCode}`, deck.id, 15_000);
     return structuredClone(deck);
   }
 

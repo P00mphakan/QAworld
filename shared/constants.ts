@@ -100,11 +100,11 @@ export const LIMITS = {
 } as const;
 
 export const POLL_INTERVALS = {
-  audienceLocalMs: 1_000,
-  audienceEdgeMs: 1_200,
-  audienceJitterMs: 250,
+  audienceLocalMs: 450,
+  audienceEdgeMs: 600,
+  audienceJitterMs: 120,
   presenterLocalMs: 300,
-  presenterEdgeMs: 650,
+  presenterEdgeMs: 500,
   pingMs: 60_000,
   pingJitterMs: 15_000,
   onlineWindowMs: 150_000,

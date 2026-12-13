@@ -410,8 +410,10 @@ export const api = {
 
   // Participant (public)
   getRoomState(code: RoomCode, signal?: AbortSignal): Promise<RoomStateResponse> {
-    // Byte-identical URL with zero custom headers so Vercel Edge CDN caches it cleanly (§19.5)
-    return request(`/api/sessions/${encodeURIComponent(code)}/state`, { signal });
+    return request(`/api/sessions/${encodeURIComponent(code)}/state`, {
+      signal,
+      cache: 'no-store',
+    });
   },
   joinRoom(code: RoomCode, body: JoinRequest): Promise<JoinResponse> {
     return request(`/api/sessions/${encodeURIComponent(code)}/join`, {

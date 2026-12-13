@@ -2674,7 +2674,9 @@ async function resolveOwnedFolderId(
       const room = await buildPublicRoomState(store, deck);
       const etag = `"v${room.v}"`;
 
-      res.setHeader('Cache-Control', 'public, s-maxage=1, stale-while-revalidate=1');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
       res.setHeader('ETag', etag);
 
       if (req.headers['if-none-match'] === etag) {
