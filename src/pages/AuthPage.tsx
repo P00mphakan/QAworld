@@ -90,7 +90,13 @@ export default function AuthPage() {
       });
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message || 'สมัครสมาชิกไม่สำเร็จ');
+        if (err.code === 'EMAIL_TAKEN') {
+          setError('อีเมลนี้เคยสมัครสมาชิกไว้แล้ว กรุณาสลับไปหน้า "เข้าสู่ระบบ" หรือใช้อีเมลอื่น');
+        } else if (err.code === 'USERNAME_TAKEN') {
+          setError('ชื่อผู้ใช้นี้ถูกใช้งานแล้ว กรุณาเลือกชื่อผู้ใช้อื่น');
+        } else {
+          setError(err.message || 'สมัครสมาชิกไม่สำเร็จ');
+        }
       } else {
         setError('สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่');
       }

@@ -88,6 +88,7 @@ import {
 } from '../shared/validate.js';
 import { buildCsvFilename, buildExportCsv } from './csv.js';
 import { AppError } from './errors.js';
+import { verifyEmailDomainExists } from './emailVerify.js';
 import { detectLanInfo } from './lan.js';
 import { buildDeckResultsSummary } from './resultsSummary.js';
 import { getReadyStore } from './store/index.js';
@@ -825,6 +826,10 @@ export function createApp(): express.Express {
       const emailCheck = validateEmail(body.email);
       if (!emailCheck.ok) {
         throw new AppError(emailCheck.code, emailCheck.message, { field: emailCheck.field });
+      }
+      const domainCheck = await verifyEmailDomainExists(emailCheck.value);
+      if (!domainCheck.ok) {
+        throw new AppError('VALIDATION_FAILED', domainCheck.message, { field: 'email' });
       }
       const nameCheck = validateDisplayName(body.displayName);
       if (!nameCheck.ok) {
