@@ -695,6 +695,7 @@ export interface DeckSummary {
   responseCount: number;
   theme?: ThemeId;
   previewSlides?: Slide[];
+  previewAggregates?: Record<SlideId, SlideAggregate>;
 }
 
 export interface CreateDeckRequest {

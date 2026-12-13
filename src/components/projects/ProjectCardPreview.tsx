@@ -67,14 +67,15 @@ export function ProjectCardPreview({
       }}
       className="relative aspect-[16/9] rounded-xl bg-white border border-[var(--ml-divider)] shadow-[var(--shadow-1)] hover:border-[var(--ml-primary)] hover:shadow-[var(--shadow-2)] transition-all cursor-pointer overflow-hidden select-none"
     >
-      {/* Live Slide Thumbnail Stage */}
+      {/* Live Slide Thumbnail Stage — real responses only (never fake sample data) */}
       {currentSlide ? (
         <div className="absolute inset-0 w-full h-full pointer-events-none">
           <SlideStage
             slide={currentSlide}
+            aggregate={deck.previewAggregates?.[currentSlide.id]}
             theme={deck.theme ?? 'light'}
             mode="thumbnail"
-            showSample={true}
+            showSample={false}
           />
         </div>
       ) : (
@@ -89,13 +90,6 @@ export function ProjectCardPreview({
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 bottom-0 h-11 bg-gradient-to-t from-black/15 via-black/5 to-transparent"
       />
-
-      {/* Top-left Room Code Badge */}
-      <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
-        <span className="px-2 py-0.5 rounded-full bg-white/92 backdrop-blur-[2px] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums shadow-xs border border-[var(--ml-primary)]/15">
-          รหัส {formatRoomCode(deck.roomCode)}
-        </span>
-      </div>
 
       {/* Multi-slide prev/next arrows on hover */}
       {hasMultiple && (
@@ -119,11 +113,16 @@ export function ProjectCardPreview({
         </>
       )}
 
-      {/* Bottom Bar: Slide Count, Dots, Folder & LIVE */}
-      <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2 text-[11px]">
-        <span className="px-2 py-0.5 rounded-full bg-white/90 backdrop-blur-[2px] text-[var(--ml-ink-2)] font-semibold tabular-nums shadow-xs border border-black/5">
-          {hasMultiple ? `${safeIdx + 1}/${deck.slideCount} สไลด์` : `${deck.slideCount} สไลด์`}
-        </span>
+      {/* Bottom Bar: Room Code, Slide Count, Dots, Folder & LIVE */}
+      <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-1.5 text-[11px]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="px-2 py-0.5 rounded-full bg-white/92 backdrop-blur-[2px] text-[var(--ml-primary)] font-bold tabular-nums shadow-xs border border-[var(--ml-primary)]/15 shrink-0">
+            {formatRoomCode(deck.roomCode)}
+          </span>
+          <span className="px-2 py-0.5 rounded-full bg-white/90 backdrop-blur-[2px] text-[var(--ml-ink-2)] font-semibold tabular-nums shadow-xs border border-black/5 shrink-0">
+            {hasMultiple ? `${safeIdx + 1}/${deck.slideCount} สไลด์` : `${deck.slideCount} สไลด์`}
+          </span>
+        </div>
 
         {hasMultiple && (
           <div

@@ -872,6 +872,11 @@ export class MemoryFileStore implements DataStore {
       for (const rec of rt.submissions.values()) {
         if (!rec.deleted && !rec.replaced) responseCount += 1;
       }
+      const previewSlides = deck.slides.slice(0, 6);
+      const previewAggregates =
+        responseCount > 0 && previewSlides.length > 0
+          ? await this.getAggregates(deck.id, deck.activeSessionId, previewSlides)
+          : undefined;
       summaries.push({
         id: deck.id,
         title: deck.title,
@@ -886,7 +891,8 @@ export class MemoryFileStore implements DataStore {
         updatedAt: deck.updatedAt,
         responseCount,
         theme: deck.settings?.theme ?? 'light',
-        previewSlides: deck.slides.slice(0, 6),
+        previewSlides,
+        previewAggregates,
       });
     }
     summaries.sort((a, b) => b.updatedAt - a.updatedAt);

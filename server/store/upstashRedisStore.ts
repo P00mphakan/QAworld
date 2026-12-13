@@ -1093,6 +1093,19 @@ export class UpstashRedisStore implements DataStore {
       decks.map((d) => ['ZCARD', this.kSubAll(d.id, d.activeSessionId)]),
     );
 
+    const previewAggsList = await Promise.all(
+      decks.map(async (d, idx) => {
+        const count = Number(countResults[idx] ?? 0);
+        const previewSlides = d.slides.slice(0, 6);
+        if (count <= 0 || previewSlides.length === 0) return undefined;
+        try {
+          return await this.getAggregates(d.id, d.activeSessionId, previewSlides);
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+
     return decks.map((d, idx) => ({
       id: d.id,
       title: d.title,
@@ -1108,6 +1121,7 @@ export class UpstashRedisStore implements DataStore {
       responseCount: Number(countResults[idx] ?? 0),
       theme: d.settings?.theme ?? 'light',
       previewSlides: d.slides.slice(0, 6),
+      previewAggregates: previewAggsList[idx],
     }));
   }
 
