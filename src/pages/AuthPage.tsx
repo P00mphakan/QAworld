@@ -31,6 +31,8 @@ export default function AuthPage() {
   const switchMode = (next: 'login' | 'signup') => {
     setMode(next);
     setError(null);
+    setLoginTouched(false);
+    setSignupTouched(false);
   };
 
   const syncAriaInvalid = (form: HTMLFormElement | null, forceShow: boolean) => {
@@ -182,11 +184,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setIdentifier(e.target.value);
                   setError(null);
-                  syncAriaInvalid(loginFormRef.current, loginTouched);
-                }}
-                onBlur={() => {
-                  setLoginTouched(true);
-                  syncAriaInvalid(loginFormRef.current, true);
+                  if (loginTouched) {
+                    syncAriaInvalid(loginFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[48px] text-sm ${
                   loginTouched ? 'user-invalid-fallback' : ''
@@ -217,11 +217,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setLoginPassword(e.target.value);
                   setError(null);
-                  syncAriaInvalid(loginFormRef.current, loginTouched);
-                }}
-                onBlur={() => {
-                  setLoginTouched(true);
-                  syncAriaInvalid(loginFormRef.current, true);
+                  if (loginTouched) {
+                    syncAriaInvalid(loginFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[48px] text-sm ${
                   loginTouched ? 'user-invalid-fallback' : ''
@@ -269,11 +267,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setDisplayName(e.target.value);
                   setError(null);
-                  syncAriaInvalid(signupFormRef.current, signupTouched);
-                }}
-                onBlur={() => {
-                  setSignupTouched(true);
-                  syncAriaInvalid(signupFormRef.current, true);
+                  if (signupTouched) {
+                    syncAriaInvalid(signupFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[46px] text-sm ${
                   signupTouched ? 'user-invalid-fallback' : ''
@@ -305,11 +301,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setEmail(e.target.value);
                   setError(null);
-                  syncAriaInvalid(signupFormRef.current, signupTouched);
-                }}
-                onBlur={() => {
-                  setSignupTouched(true);
-                  syncAriaInvalid(signupFormRef.current, true);
+                  if (signupTouched) {
+                    syncAriaInvalid(signupFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[46px] text-sm ${
                   signupTouched ? 'user-invalid-fallback' : ''
@@ -342,11 +336,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setUsername(e.target.value);
                   setError(null);
-                  syncAriaInvalid(signupFormRef.current, signupTouched);
-                }}
-                onBlur={() => {
-                  setSignupTouched(true);
-                  syncAriaInvalid(signupFormRef.current, true);
+                  if (signupTouched) {
+                    syncAriaInvalid(signupFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[46px] text-sm ${
                   signupTouched ? 'user-invalid-fallback' : ''
@@ -379,11 +371,9 @@ export default function AuthPage() {
                 onChange={(e) => {
                   setSignupPassword(e.target.value);
                   setError(null);
-                  syncAriaInvalid(signupFormRef.current, signupTouched);
-                }}
-                onBlur={() => {
-                  setSignupTouched(true);
-                  syncAriaInvalid(signupFormRef.current, true);
+                  if (signupTouched) {
+                    syncAriaInvalid(signupFormRef.current, true);
+                  }
                 }}
                 className={`ml-field-input w-full min-h-[46px] text-sm ${
                   signupTouched ? 'user-invalid-fallback' : ''
