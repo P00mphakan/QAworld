@@ -51,6 +51,7 @@ import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
 import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
 import { ProjectCardPreview } from '../components/projects/ProjectCardPreview.js';
 import { TemplatesSection } from '../components/projects/TemplatesSection.js';
+import { FolderSelect } from '../components/projects/FolderSelect.js';
 import { SlideStage } from '../components/results/SlideStage.js';
 
 type NavFilter = 'home' | 'recents' | 'mine' | 'shared' | 'templates';
@@ -1555,19 +1556,12 @@ export default function ProjectsPage() {
               >
                 ตำแหน่งที่เก็บ · Folder
               </label>
-              <select
+              <FolderSelect
                 id="new-project-folder"
                 value={newFolderId}
-                onChange={(e) => setNewFolderId(e.target.value)}
-                className="ml-field-input w-full text-sm cursor-pointer"
-              >
-                <option value="">นอกโฟลเดอร์ (หน้าหลัก / Root)</option>
-                {folders.map((folder) => (
-                  <option key={folder.id} value={folder.id}>
-                    📁 {folder.name}
-                  </option>
-                ))}
-              </select>
+                folders={folders}
+                onChange={setNewFolderId}
+              />
             </div>
           </div>
 
