@@ -701,6 +701,7 @@ export interface DeckSummary {
 export interface CreateDeckRequest {
   title?: string;
   withStarterSlides?: boolean;
+  templateId?: string;
   folderId?: FolderId | null;
 }
 

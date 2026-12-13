@@ -92,7 +92,8 @@ import { verifyEmailDomainExists } from './emailVerify.js';
 import { detectLanInfo } from './lan.js';
 import { buildDeckResultsSummary } from './resultsSummary.js';
 import { getReadyStore } from './store/index.js';
-import { buildStarterDeck, buildStarterSlides } from './store/seed.js';
+import { getTemplateMeta, isTemplateId } from '../shared/templates.js';
+import { buildStarterSlides, buildTemplateSlides } from './store/seed.js';
 import type { DataStore } from './store/types.js';
 import {
   ADMIN_COOKIE_NAME,
@@ -861,15 +862,6 @@ export function createApp(): express.Express {
         createdAt: now,
       });
 
-      const existingCodes = await store.allRoomCodes();
-      const starter = buildStarterDeck({
-        ownerId: user.id,
-        ownerName: user.displayName,
-        existingCodes,
-      });
-      await store.saveDeck(starter);
-      await logProjectAction(store, starter.id, user, 'project_created', starter.title);
-
       setUserCookie(req, res, user.id);
       res.status(201).json({ ok: true, user });
     }),
@@ -1147,10 +1139,13 @@ async function resolveOwnedFolderId(
       const body = (req.body ?? {}) as {
         title?: unknown;
         withStarterSlides?: unknown;
+        templateId?: unknown;
         folderId?: unknown;
       };
+      const templateId = isTemplateId(body.templateId) ? body.templateId : null;
+      const templateMeta = templateId ? getTemplateMeta(templateId) : undefined;
       const rawTitle = body.title;
-      let title = 'Untitled Presentation';
+      let title = templateMeta?.title ?? 'Untitled Presentation';
       if (rawTitle !== undefined && String(rawTitle).trim() !== '') {
         const check = validateDeckTitle(rawTitle);
         if (!check.ok) throw new AppError(check.code, check.message, { field: check.field });
@@ -1166,7 +1161,11 @@ async function resolveOwnedFolderId(
       const sessionId = crypto.randomUUID();
       const roomCode = await allocateUniqueRoomCode(store);
       const withStarterSlides = body.withStarterSlides === true;
-      const slides = withStarterSlides ? buildStarterSlides(now) : [];
+      const slides = templateId
+        ? buildTemplateSlides(templateId, now)
+        : withStarterSlides
+          ? buildStarterSlides(now)
+          : [];
 
       const deck: Deck = {
         id: crypto.randomUUID(),

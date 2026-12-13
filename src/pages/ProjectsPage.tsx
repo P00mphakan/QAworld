@@ -25,8 +25,10 @@ import {
   Check,
   X,
   ArrowLeft,
+  Sparkles,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
+import { PROJECT_TEMPLATES, type TemplateId } from '../../shared/templates.js';
 import type {
   Deck,
   DeckId,
@@ -43,8 +45,9 @@ import { NativeDialog } from '../components/ui/NativeDialog.js';
 import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
 import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
 import { ProjectCardPreview } from '../components/projects/ProjectCardPreview.js';
+import { TemplatesSection } from '../components/projects/TemplatesSection.js';
 
-type NavFilter = 'home' | 'recents' | 'mine' | 'shared';
+type NavFilter = 'home' | 'recents' | 'mine' | 'shared' | 'templates';
 type SortBy = 'updated' | 'title' | 'responses';
 type RootFolderFilter = 'outside' | 'all';
 
@@ -107,6 +110,7 @@ export default function ProjectsPage() {
   const [newFolderId, setNewFolderId] = useState<FolderId | ''>('');
   const [withStarterSlides, setWithStarterSlides] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [creatingTemplateId, setCreatingTemplateId] = useState<TemplateId | null>(null);
 
   // New / Rename / Delete folder dialogs
   const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
@@ -342,7 +346,9 @@ export default function ProjectsPage() {
           ? 'Recents'
           : navFilter === 'mine'
             ? 'My Projects'
-            : 'Shared with me';
+            : navFilter === 'templates'
+              ? 'สร้างจากเทมเพลต'
+              : 'Shared with me';
 
   const openNewProjectDialog = useCallback(
     (defaultFolderId?: FolderId | null) => {
@@ -392,6 +398,21 @@ export default function ProjectsPage() {
       window.innerHeight - menuHeight - 8,
     );
     setFolderMenuAnchor({ folder, left, top });
+  };
+
+  const handleCreateFromTemplate = async (templateId: TemplateId) => {
+    setCreatingTemplateId(templateId);
+    try {
+      const res = await api.createDeck({
+        templateId,
+        folderId: activeFolderId,
+      });
+      navigate(`/edit/${res.deck.id}`);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'สร้างจากเทมเพลตไม่สำเร็จ', 'danger');
+    } finally {
+      setCreatingTemplateId(null);
+    }
   };
 
   const handleCreateProject = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -604,6 +625,7 @@ export default function ProjectsPage() {
                 { id: 'recents', label: 'Recents', icon: Clock },
                 { id: 'mine', label: 'My Projects', icon: Folder },
                 { id: 'shared', label: 'Shared with me', icon: Users },
+                { id: 'templates', label: 'สร้างจากเทมเพลต', icon: Sparkles },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -682,7 +704,7 @@ export default function ProjectsPage() {
               {sectionHeading}
             </h1>
             <span className="text-sm text-[var(--ml-muted)] tabular-nums">
-              ({filteredDecks.length})
+              ({navFilter === 'templates' ? PROJECT_TEMPLATES.length : filteredDecks.length})
             </span>
             <button
               type="button"
@@ -764,8 +786,21 @@ export default function ProjectsPage() {
           </div>
         </header>
 
-        {/* Projects Grid / List */}
+        {/* Projects Grid / List or Templates Gallery */}
         <main className="flex-1 p-6 overflow-y-auto space-y-7">
+          {navFilter === 'templates' ? (
+            <div className="space-y-4">
+              <p className="m-0 text-sm text-[var(--ml-muted)]">
+                เลือกเทมเพลตมาตรฐานที่พร้อมใช้งานจริง ครอบคลุมครบทุกประเภทสไลด์ เพื่อเริ่มสร้างโปรเจกต์ใหม่ได้ทันที
+              </p>
+              <TemplatesSection
+                showHeader={false}
+                creatingTemplateId={creatingTemplateId}
+                onUseTemplate={(tplId) => void handleCreateFromTemplate(tplId)}
+              />
+            </div>
+          ) : (
+            <>
           {/* Breadcrumb Bar inside a folder */}
           {showBreadcrumb && activeFolder && (
             <div className="rounded-2xl bg-white border border-[var(--ml-divider)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-[var(--shadow-1)]">
@@ -1226,6 +1261,18 @@ export default function ProjectsPage() {
             </div>
           )}
             </section>
+          )}
+
+          {!loading && navFilter === 'home' && !activeFolderId && !isSearching && (
+            <div className="pt-2 border-t border-[var(--ml-divider)]/70">
+              <TemplatesSection
+                creatingTemplateId={creatingTemplateId}
+                onUseTemplate={(tplId) => void handleCreateFromTemplate(tplId)}
+                onViewAll={() => setNavFilter('templates')}
+              />
+            </div>
+          )}
+            </>
           )}
         </main>
       </div>
