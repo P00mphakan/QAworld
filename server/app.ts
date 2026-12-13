@@ -245,11 +245,28 @@ function checkAdmin(req: Request): {
   };
 }
 
+const MAX_AVATAR_DATA_URL_BYTES = 220 * 1024;
+const AVATAR_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 async function getAuthUser(req: Request, store: DataStore): Promise<UserAccount | null> {
   const cookies = parseCookies(req);
   const verified = verifyUserCookie(cookies[USER_COOKIE_NAME]);
   if (!verified.valid) return null;
-  return store.getUserById(verified.uid);
+  const stored = await store.getStoredUserById(verified.uid);
+  if (!stored) return null;
+  if (stored.tokenMinIat && verified.iat < stored.tokenMinIat) {
+    return null;
+  }
+  return {
+    id: stored.id,
+    username: stored.username,
+    email: stored.email,
+    displayName: stored.displayName,
+    ...(stored.avatarUrl !== undefined ? { avatarUrl: stored.avatarUrl } : {}),
+    ...(stored.emailVerified !== undefined ? { emailVerified: stored.emailVerified } : {}),
+    ...(stored.language !== undefined ? { language: stored.language } : {}),
+    createdAt: stored.createdAt,
+  };
 }
 
 async function requireAuth(req: Request, store: DataStore): Promise<UserAccount> {
@@ -324,8 +341,8 @@ async function deriveUniqueUsername(email: string, store: DataStore): Promise<st
   return `${base.slice(0, 12)}${Date.now().toString(36)}`;
 }
 
-function setUserCookie(req: Request, res: Response, userId: string): void {
-  const token = signUserCookie(userId);
+function setUserCookie(req: Request, res: Response, userId: string, iat?: number): void {
+  const token = signUserCookie(userId, USER_COOKIE_TTL_S, iat);
   const secureFlag = isSecureRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
@@ -901,6 +918,9 @@ export function createApp(): express.Express {
         username: stored.username,
         email: stored.email,
         displayName: stored.displayName,
+        ...(stored.avatarUrl !== undefined ? { avatarUrl: stored.avatarUrl } : {}),
+        ...(stored.emailVerified !== undefined ? { emailVerified: stored.emailVerified } : {}),
+        ...(stored.language !== undefined ? { language: stored.language } : {}),
         createdAt: stored.createdAt,
       };
       setUserCookie(req, res, user.id);
@@ -912,6 +932,190 @@ export function createApp(): express.Express {
     clearUserCookie(req, res);
     res.json({ ok: true });
   });
+
+  app.patch(
+    '/api/auth/me',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as {
+        displayName?: unknown;
+        avatarUrl?: unknown;
+        language?: unknown;
+      };
+
+      const patch: {
+        displayName?: string;
+        avatarUrl?: string | null;
+        language?: 'th' | 'en';
+      } = {};
+
+      if (body.displayName !== undefined) {
+        const nameCheck = validateDisplayName(body.displayName);
+        if (!nameCheck.ok) {
+          throw new AppError(nameCheck.code, nameCheck.message, { field: nameCheck.field });
+        }
+        patch.displayName = nameCheck.value;
+      }
+
+      if (body.avatarUrl !== undefined) {
+        if (body.avatarUrl === null || body.avatarUrl === '') {
+          patch.avatarUrl = null;
+        } else if (
+          typeof body.avatarUrl === 'string' &&
+          AVATAR_DATA_URL_RE.test(body.avatarUrl) &&
+          Buffer.byteLength(body.avatarUrl, 'utf8') <= MAX_AVATAR_DATA_URL_BYTES
+        ) {
+          patch.avatarUrl = body.avatarUrl;
+        } else {
+          throw new AppError(
+            'VALIDATION_FAILED',
+            'Avatar must be a JPEG, PNG, or WebP data URL under 220 KB',
+            { field: 'avatarUrl' },
+          );
+        }
+      }
+
+      if (body.language !== undefined) {
+        if (body.language !== 'th' && body.language !== 'en') {
+          throw new AppError('VALIDATION_FAILED', 'Language must be "th" or "en"', {
+            field: 'language',
+          });
+        }
+        patch.language = body.language;
+      }
+
+      const updated = await store.updateUser(user.id, patch);
+      if (!updated) throw new AppError('USER_NOT_FOUND', 'User not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, user: updated });
+    }),
+  );
+
+  app.patch(
+    '/api/auth/email',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as { email?: unknown; password?: unknown };
+
+      if (typeof body.password !== 'string' || !body.password) {
+        throw new AppError('INVALID_CREDENTIALS', 'Current password is required', {
+          field: 'password',
+        });
+      }
+      const stored = await store.getStoredUserById(user.id);
+      if (!stored || !verifyPassword(body.password, stored.passwordHash)) {
+        throw new AppError('INVALID_CREDENTIALS', 'รหัสผ่านปัจจุบันไม่ถูกต้อง', {
+          field: 'password',
+        });
+      }
+
+      const emailCheck = validateEmail(body.email);
+      if (!emailCheck.ok) {
+        throw new AppError(emailCheck.code, emailCheck.message, { field: emailCheck.field });
+      }
+      const domainCheck = await verifyEmailDomainExists(emailCheck.value);
+      if (!domainCheck.ok) {
+        throw new AppError('VALIDATION_FAILED', domainCheck.message, { field: 'email' });
+      }
+
+      const updated = await store.updateUserEmail(user.id, emailCheck.value);
+      if (!updated) throw new AppError('USER_NOT_FOUND', 'User not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, user: updated });
+    }),
+  );
+
+  app.post(
+    '/api/auth/verify-email',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const domainCheck = await verifyEmailDomainExists(user.email);
+      if (!domainCheck.ok) {
+        throw new AppError('VALIDATION_FAILED', domainCheck.message, { field: 'email' });
+      }
+      const updated = await store.updateUser(user.id, { emailVerified: true });
+      if (!updated) throw new AppError('USER_NOT_FOUND', 'User not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, user: updated });
+    }),
+  );
+
+  app.post(
+    '/api/auth/password',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as { currentPassword?: unknown; newPassword?: unknown };
+
+      if (typeof body.currentPassword !== 'string' || !body.currentPassword) {
+        throw new AppError('INVALID_CREDENTIALS', 'Current password is required', {
+          field: 'currentPassword',
+        });
+      }
+      const stored = await store.getStoredUserById(user.id);
+      if (!stored || !verifyPassword(body.currentPassword, stored.passwordHash)) {
+        throw new AppError('INVALID_CREDENTIALS', 'รหัสผ่านปัจจุบันไม่ถูกต้อง', {
+          field: 'currentPassword',
+        });
+      }
+
+      const passCheck = validatePassword(body.newPassword);
+      if (!passCheck.ok) {
+        throw new AppError(passCheck.code, passCheck.message, { field: 'newPassword' });
+      }
+
+      const now = Date.now();
+      await store.updateUser(user.id, {
+        passwordHash: hashPassword(passCheck.value),
+        tokenMinIat: now,
+      });
+      setUserCookie(req, res, user.id, now);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/auth/logout-everywhere',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const now = Date.now();
+      await store.updateUser(user.id, { tokenMinIat: now });
+      setUserCookie(req, res, user.id, now);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/auth/me',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const body = (req.body ?? {}) as { password?: unknown };
+
+      if (typeof body.password !== 'string' || !body.password) {
+        throw new AppError('INVALID_CREDENTIALS', 'Password is required to delete account', {
+          field: 'password',
+        });
+      }
+      const stored = await store.getStoredUserById(user.id);
+      if (!stored || !verifyPassword(body.password, stored.passwordHash)) {
+        throw new AppError('INVALID_CREDENTIALS', 'รหัสผ่านไม่ถูกต้อง', {
+          field: 'password',
+        });
+      }
+
+      await store.deleteUser(user.id);
+      clearUserCookie(req, res);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    }),
+  );
 
   app.get(
     '/api/users/search',

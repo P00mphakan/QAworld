@@ -794,6 +794,9 @@ export class MemoryFileStore implements DataStore {
       username: u.username,
       email: u.email,
       displayName: u.displayName,
+      ...(u.avatarUrl !== undefined ? { avatarUrl: u.avatarUrl } : {}),
+      ...(u.emailVerified !== undefined ? { emailVerified: u.emailVerified } : {}),
+      ...(u.language !== undefined ? { language: u.language } : {}),
       createdAt: u.createdAt,
     };
   }
@@ -830,6 +833,85 @@ export class MemoryFileStore implements DataStore {
     await this.ensureInitialized();
     const u = this.usersById.get(id);
     return u ? this.toPublicUser(u) : null;
+  }
+
+  async getStoredUserById(id: UserId): Promise<StoredUser | null> {
+    await this.ensureInitialized();
+    const u = this.usersById.get(id);
+    return u ? { ...u } : null;
+  }
+
+  async updateUser(
+    userId: UserId,
+    patch: Partial<
+      Pick<
+        StoredUser,
+        'displayName' | 'avatarUrl' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
+      >
+    >,
+  ): Promise<UserAccount | null> {
+    await this.ensureInitialized();
+    const u = this.usersById.get(userId);
+    if (!u) return null;
+    if (patch.displayName !== undefined) u.displayName = patch.displayName;
+    if (patch.avatarUrl !== undefined) u.avatarUrl = patch.avatarUrl;
+    if (patch.emailVerified !== undefined) u.emailVerified = patch.emailVerified;
+    if (patch.language !== undefined) u.language = patch.language;
+    if (patch.passwordHash !== undefined) u.passwordHash = patch.passwordHash;
+    if (patch.tokenMinIat !== undefined) u.tokenMinIat = patch.tokenMinIat;
+    this.persistUsers();
+    return this.toPublicUser(u);
+  }
+
+  async updateUserEmail(userId: UserId, newEmail: string): Promise<UserAccount | null> {
+    await this.ensureInitialized();
+    const u = this.usersById.get(userId);
+    if (!u) return null;
+    const nextEmail = newEmail.trim().toLowerCase();
+    const prevEmail = u.email.trim().toLowerCase();
+    if (nextEmail !== prevEmail) {
+      const existingUid = this.userIdByEmail.get(nextEmail);
+      if (existingUid && existingUid !== userId) {
+        throw new AppError('EMAIL_TAKEN', 'This email is already registered', { field: 'email' });
+      }
+      this.userIdByEmail.delete(prevEmail);
+      this.userIdByEmail.set(nextEmail, userId);
+    }
+    u.email = nextEmail;
+    u.emailVerified = false;
+    this.persistUsers();
+    return this.toPublicUser(u);
+  }
+
+  async deleteUser(userId: UserId): Promise<boolean> {
+    await this.ensureInitialized();
+    const u = this.usersById.get(userId);
+    if (!u) return false;
+
+    const ownedDeckIds: DeckId[] = [];
+    for (const d of this.decks.values()) {
+      if (d.ownerId === userId) ownedDeckIds.push(d.id);
+    }
+    for (const did of ownedDeckIds) {
+      await this.deleteDeck(did);
+    }
+
+    const ownedFolderIds: FolderId[] = [];
+    for (const f of this.folders.values()) {
+      if (f.ownerId === userId) ownedFolderIds.push(f.id);
+    }
+    for (const fid of ownedFolderIds) {
+      this.folders.delete(fid);
+    }
+    if (ownedFolderIds.length > 0) {
+      this.persistFolders();
+    }
+
+    this.usersById.delete(userId);
+    this.userIdByEmail.delete(u.email.trim().toLowerCase());
+    this.userIdByUsername.delete(u.username.trim().toLowerCase());
+    this.persistUsers();
+    return true;
   }
 
   async findUserByIdentifier(identifier: string): Promise<StoredUser | null> {

@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './lib/auth.js';
 
 const AuthPage = lazy(() => import('./pages/AuthPage.js'));
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage.js'));
+const AccountSettingsPage = lazy(() => import('./pages/AccountSettingsPage.js'));
 const EditorPage = lazy(() => import('./pages/EditorPage.js'));
 const PresentPage = lazy(() => import('./pages/PresentPage.js'));
 const JoinPage = lazy(() => import('./pages/JoinPage.js'));
@@ -37,6 +38,14 @@ export function App() {
             element={
               <RequireAuth>
                 <ProjectsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/account"
+            element={
+              <RequireAuth>
+                <AccountSettingsPage />
               </RequireAuth>
             }
           />

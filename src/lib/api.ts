@@ -46,6 +46,7 @@ import type {
   SubmitRequest,
   SubmitResponse,
   TypeAnswerApproveRequest,
+  UiLanguage,
   UserAccount,
   UserId,
   UserSearchResponse,
@@ -160,6 +161,44 @@ export const api = {
   },
   authLogout(): Promise<{ ok: true }> {
     return request('/api/auth/logout', { method: 'POST' });
+  },
+  updateProfile(body: {
+    displayName?: string;
+    avatarUrl?: string | null;
+    language?: UiLanguage;
+  }): Promise<{ ok: true; user: UserAccount }> {
+    return request('/api/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+  changeEmail(body: { email: string; password: string }): Promise<{ ok: true; user: UserAccount }> {
+    return request('/api/auth/email', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+  verifyEmail(): Promise<{ ok: true; user: UserAccount }> {
+    return request('/api/auth/verify-email', {
+      method: 'POST',
+    });
+  },
+  changePassword(body: { currentPassword: string; newPassword: string }): Promise<{ ok: true }> {
+    return request('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  logoutEverywhereElse(): Promise<{ ok: true }> {
+    return request('/api/auth/logout-everywhere', {
+      method: 'POST',
+    });
+  },
+  deleteAccount(body: { password: string }): Promise<{ ok: true }> {
+    return request('/api/auth/me', {
+      method: 'DELETE',
+      body: JSON.stringify(body),
+    });
   },
   searchUsers(q: string): Promise<UserSearchResponse> {
     return request(`/api/users/search?q=${encodeURIComponent(q)}`);

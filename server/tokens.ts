@@ -214,8 +214,11 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-export function signUserCookie(uid: UserId, ttlSeconds = USER_COOKIE_TTL_S): string {
-  const iat = Date.now();
+export function signUserCookie(
+  uid: UserId,
+  ttlSeconds = USER_COOKIE_TTL_S,
+  iat = Date.now(),
+): string {
   const exp = iat + ttlSeconds * 1000;
   const payload = Buffer.from(JSON.stringify({ uid, iat, exp }), 'utf8').toString('base64url');
   const sig = hmacSign(`user|${payload}`);
@@ -224,7 +227,7 @@ export function signUserCookie(uid: UserId, ttlSeconds = USER_COOKIE_TTL_S): str
 
 export function verifyUserCookie(
   cookieValue: string | undefined,
-): { valid: true; uid: UserId } | { valid: false } {
+): { valid: true; uid: UserId; iat: number } | { valid: false } {
   if (!cookieValue || typeof cookieValue !== 'string') {
     return { valid: false };
   }
@@ -239,6 +242,7 @@ export function verifyUserCookie(
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       uid?: unknown;
+      iat?: unknown;
       exp?: unknown;
     };
     if (
@@ -247,7 +251,8 @@ export function verifyUserCookie(
       typeof parsed.exp === 'number' &&
       Date.now() < parsed.exp
     ) {
-      return { valid: true, uid: parsed.uid };
+      const iat = typeof parsed.iat === 'number' && Number.isFinite(parsed.iat) ? parsed.iat : 0;
+      return { valid: true, uid: parsed.uid, iat };
     }
   } catch {
     return { valid: false };

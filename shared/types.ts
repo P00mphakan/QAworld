@@ -35,6 +35,9 @@ export interface UserAccount {
   username: string;
   email: string;
   displayName: string;
+  avatarUrl?: string | null;
+  emailVerified?: boolean;
+  language?: UiLanguage;
   createdAt: number;
 }
 
@@ -662,6 +665,26 @@ export interface AuthLoginRequest {
 export interface AuthMeResponse {
   ok: true;
   user: UserAccount | null;
+}
+
+export interface UpdateProfileRequest {
+  displayName?: string;
+  avatarUrl?: string | null;
+  language?: UiLanguage;
+}
+
+export interface ChangeEmailRequest {
+  email: string;
+  password: string;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface DeleteAccountRequest {
+  password: string;
 }
 
 export interface UserSearchResponse {

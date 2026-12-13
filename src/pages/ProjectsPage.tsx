@@ -26,6 +26,7 @@ import {
   X,
   ArrowLeft,
   Sparkles,
+  Settings,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
 import {
@@ -159,11 +160,13 @@ export default function ProjectsPage() {
   const [inlineFolderName, setInlineFolderName] = useState('');
   const [savingInlineFolder, setSavingInlineFolder] = useState(false);
 
-  // Card & Folder portal menus
+  // Card, Folder & Profile menus
   const [menuAnchor, setMenuAnchor] = useState<CardMenuAnchor | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [folderMenuAnchor, setFolderMenuAnchor] = useState<FolderMenuAnchor | null>(null);
   const folderMenuRef = useRef<HTMLDivElement>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
   // Collaborate & Delete confirm dialogs
   const [collabDeck, setCollabDeck] = useState<Deck | null>(null);
@@ -256,9 +259,9 @@ export default function ProjectsPage() {
     void loadDecks();
   }, [loadDecks]);
 
-  // Close portal card / folder menus on outside click / Esc / scroll
+  // Close portal card / folder / profile menus on outside click / Esc / scroll
   useEffect(() => {
-    if (!menuAnchor && !folderMenuAnchor) return;
+    if (!menuAnchor && !folderMenuAnchor && !profileMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -272,11 +275,15 @@ export default function ProjectsPage() {
           setFolderMenuAnchor(null);
         }
       }
+      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(target)) {
+        setProfileMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuAnchor(null);
         setFolderMenuAnchor(null);
+        setProfileMenuOpen(false);
       }
     };
     const onScroll = () => {
@@ -292,7 +299,7 @@ export default function ProjectsPage() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [menuAnchor, folderMenuAnchor]);
+  }, [menuAnchor, folderMenuAnchor, profileMenuOpen]);
 
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const activeFolder = activeFolderId ? folderMap.get(activeFolderId) ?? null : null;
@@ -693,10 +700,23 @@ export default function ProjectsPage() {
         {/* Bottom Current User Badge + Sign Out */}
         {user && (
           <div className="pt-3 border-t border-[var(--ml-divider)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-xs font-bold inline-flex items-center justify-center shrink-0">
-                {getInitials(user.displayName)}
-              </span>
+            <button
+              type="button"
+              onClick={() => navigate('/account')}
+              title="Account settings"
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg p-1 -m-1 hover:bg-[var(--ml-surface-hover)] transition-colors cursor-pointer"
+            >
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  className="w-8 h-8 rounded-full object-cover shrink-0 border border-[var(--ml-divider)]"
+                />
+              ) : (
+                <span className="w-8 h-8 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-xs font-bold inline-flex items-center justify-center shrink-0">
+                  {getInitials(user.displayName)}
+                </span>
+              )}
               <div className="min-w-0">
                 <div className="text-xs font-bold text-[var(--ml-ink)] truncate">
                   {user.displayName}
@@ -705,7 +725,7 @@ export default function ProjectsPage() {
                   @{user.username}
                 </div>
               </div>
-            </div>
+            </button>
 
             <button
               type="button"
@@ -814,12 +834,85 @@ export default function ProjectsPage() {
             </div>
 
             {user && (
-              <span
-                title={user.displayName}
-                className="hidden sm:inline-flex w-9 h-9 rounded-full bg-[var(--ml-success-soft)] text-[var(--ml-success)] text-xs font-bold items-center justify-center"
-              >
-                {getInitials(user.displayName)}
-              </span>
+              <div ref={profileMenuRef} className="relative">
+                <button
+                  type="button"
+                  title={user.displayName}
+                  aria-label="เมนูบัญชีผู้ใช้"
+                  aria-haspopup="menu"
+                  aria-expanded={profileMenuOpen}
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  className="w-9 h-9 rounded-full bg-[var(--ml-success-soft)] text-[var(--ml-success)] text-xs font-bold inline-flex items-center justify-center overflow-hidden border border-transparent hover:ring-2 hover:ring-[var(--ml-primary-ring)] transition-shadow cursor-pointer"
+                >
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.displayName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    getInitials(user.displayName)
+                  )}
+                </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="เมนูโปรไฟล์"
+                    className="absolute right-0 top-full mt-2 w-64 rounded-2xl bg-white shadow-[var(--shadow-2)] border border-[var(--ml-divider)] py-2 z-50 text-sm text-[var(--ml-ink)]"
+                  >
+                    <div className="px-4 py-2.5 flex items-center gap-3">
+                      {user.avatarUrl ? (
+                        <img
+                          src={user.avatarUrl}
+                          alt=""
+                          className="w-9 h-9 rounded-full object-cover shrink-0 border border-[var(--ml-divider)]"
+                        />
+                      ) : (
+                        <span className="w-9 h-9 rounded-full bg-[var(--ml-success-soft)] text-[var(--ml-success)] text-xs font-bold inline-flex items-center justify-center shrink-0">
+                          {getInitials(user.displayName)}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-[var(--ml-ink)] truncate">
+                          {user.displayName}
+                        </div>
+                        <div className="text-xs text-[var(--ml-muted)] truncate">
+                          {user.email}
+                        </div>
+                      </div>
+                    </div>
+
+                    <hr className="my-1.5 border-0 border-t border-[var(--ml-divider)]" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigate('/account');
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-sm font-medium text-[var(--ml-ink)] hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <Settings className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
+                      <span>Account settings</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void logout();
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-sm font-medium text-[var(--ml-ink)] hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <LogOut className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
+                      <span>Sign out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </header>

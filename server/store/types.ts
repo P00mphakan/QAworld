@@ -30,7 +30,7 @@ import type {
   WordEntry,
 } from '../../shared/types.js';
 
-export type StoredUser = UserAccount & { passwordHash: string };
+export type StoredUser = UserAccount & { passwordHash: string; tokenMinIat?: number };
 
 export interface SubmitCommand {
   deckId: DeckId;
@@ -86,8 +86,20 @@ export interface DataStore {
   // Users
   createUser(user: StoredUser): Promise<UserAccount>;
   getUserById(id: UserId): Promise<UserAccount | null>;
+  getStoredUserById(id: UserId): Promise<StoredUser | null>;
   findUserByIdentifier(identifier: string): Promise<StoredUser | null>;
   searchUsers(query: string, limit?: number): Promise<UserAccount[]>;
+  updateUser(
+    userId: UserId,
+    patch: Partial<
+      Pick<
+        StoredUser,
+        'displayName' | 'avatarUrl' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
+      >
+    >,
+  ): Promise<UserAccount | null>;
+  updateUserEmail(userId: UserId, newEmail: string): Promise<UserAccount | null>;
+  deleteUser(userId: UserId): Promise<boolean>;
 
   // Decks
   listDecks(userId?: UserId): Promise<DeckSummary[]>;

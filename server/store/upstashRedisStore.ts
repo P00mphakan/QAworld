@@ -79,6 +79,35 @@ redis.call('HSET', unameKey, uname, uid)
 return cjson.encode({ ok = true })
 `;
 
+const UPDATE_USER_EMAIL_LUA = `
+local usersKey = KEYS[1]
+local emailKey = KEYS[2]
+local uid = ARGV[1]
+local newEmail = ARGV[2]
+
+local raw = redis.call('HGET', usersKey, uid)
+if not raw then
+  return cjson.encode({ err = 'NOT_FOUND' })
+end
+local user = cjson.decode(raw)
+local oldEmail = string.lower(user.email or '')
+if oldEmail ~= newEmail then
+  local existingUid = redis.call('HGET', emailKey, newEmail)
+  if existingUid and existingUid ~= uid then
+    return cjson.encode({ err = 'EMAIL_TAKEN' })
+  end
+  if oldEmail ~= '' then
+    redis.call('HDEL', emailKey, oldEmail)
+  end
+  redis.call('HSET', emailKey, newEmail, uid)
+end
+user.email = newEmail
+user.emailVerified = false
+local updatedJson = cjson.encode(user)
+redis.call('HSET', usersKey, uid, updatedJson)
+return cjson.encode({ ok = true, user = updatedJson })
+`;
+
 const SAVE_DECK_LUA = `
 local deckKey = KEYS[1]
 local verKey = KEYS[2]
@@ -973,6 +1002,9 @@ export class UpstashRedisStore implements DataStore {
       username: u.username,
       email: u.email,
       displayName: u.displayName,
+      ...(u.avatarUrl !== undefined ? { avatarUrl: u.avatarUrl } : {}),
+      ...(u.emailVerified !== undefined ? { emailVerified: u.emailVerified } : {}),
+      ...(u.language !== undefined ? { language: u.language } : {}),
       createdAt: u.createdAt,
     };
   }
@@ -1013,6 +1045,94 @@ export class UpstashRedisStore implements DataStore {
     const pub = this.toPublicUser(JSON.parse(raw) as StoredUser);
     this.cacheSet(ck, pub);
     return pub;
+  }
+
+  async getStoredUserById(id: UserId): Promise<StoredUser | null> {
+    const ck = `su:${id}`;
+    const hit = this.cacheGet<StoredUser | null>(ck);
+    if (hit !== undefined) return hit ? { ...hit } : null;
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), id]);
+    if (!raw) return null;
+    const stored = JSON.parse(raw) as StoredUser;
+    this.cacheSet(ck, stored);
+    return { ...stored };
+  }
+
+  async updateUser(
+    userId: UserId,
+    patch: Partial<
+      Pick<
+        StoredUser,
+        'displayName' | 'avatarUrl' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
+      >
+    >,
+  ): Promise<UserAccount | null> {
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), userId]);
+    if (!raw) return null;
+    const u = JSON.parse(raw) as StoredUser;
+    if (patch.displayName !== undefined) u.displayName = patch.displayName;
+    if (patch.avatarUrl !== undefined) u.avatarUrl = patch.avatarUrl;
+    if (patch.emailVerified !== undefined) u.emailVerified = patch.emailVerified;
+    if (patch.language !== undefined) u.language = patch.language;
+    if (patch.passwordHash !== undefined) u.passwordHash = patch.passwordHash;
+    if (patch.tokenMinIat !== undefined) u.tokenMinIat = patch.tokenMinIat;
+    await this.cmd(['HSET', this.kUsers(), userId, JSON.stringify(u)]);
+    this.cacheDel(`u:${userId}`);
+    this.cacheDel(`su:${userId}`);
+    const pub = this.toPublicUser(u);
+    this.cacheSet(`u:${userId}`, pub);
+    this.cacheSet(`su:${userId}`, u);
+    return pub;
+  }
+
+  async updateUserEmail(userId: UserId, newEmail: string): Promise<UserAccount | null> {
+    const nextEmail = newEmail.trim().toLowerCase();
+    const resRaw = await this.evalScript<string>(
+      UPDATE_USER_EMAIL_LUA,
+      [this.kUsers(), this.kEmailIdx()],
+      [userId, nextEmail],
+    );
+    const res = JSON.parse(resRaw) as { ok?: boolean; err?: string; user?: string };
+    if (res.err === 'NOT_FOUND') return null;
+    if (res.err === 'EMAIL_TAKEN') {
+      throw new AppError('EMAIL_TAKEN', 'This email is already registered', { field: 'email' });
+    }
+    this.cacheDel(`u:${userId}`);
+    this.cacheDel(`su:${userId}`);
+    if (!res.user) return null;
+    const updated = JSON.parse(res.user) as StoredUser;
+    const pub = this.toPublicUser(updated);
+    this.cacheSet(`u:${userId}`, pub);
+    this.cacheSet(`su:${userId}`, updated);
+    return pub;
+  }
+
+  async deleteUser(userId: UserId): Promise<boolean> {
+    const raw = await this.cmd<string | null>(['HGET', this.kUsers(), userId]);
+    if (!raw) return false;
+    const u = JSON.parse(raw) as StoredUser;
+
+    const decks = await this.listDecks(userId);
+    for (const d of decks) {
+      if (d.ownerId === userId) {
+        await this.deleteDeck(d.id);
+      }
+    }
+
+    const folders = await this.listFolders(userId);
+    for (const f of folders) {
+      await this.deleteFolder(f.id);
+    }
+
+    await this.pipeline([
+      ['HDEL', this.kUsers(), userId],
+      ['HDEL', this.kEmailIdx(), u.email.trim().toLowerCase()],
+      ['HDEL', this.kUnameIdx(), u.username.trim().toLowerCase()],
+      ['DEL', this.kFolders(userId)],
+    ]);
+    this.cacheDel(`u:${userId}`);
+    this.cacheDel(`su:${userId}`);
+    return true;
   }
 
   async findUserByIdentifier(identifier: string): Promise<StoredUser | null> {
