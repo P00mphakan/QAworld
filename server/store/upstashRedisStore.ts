@@ -1114,6 +1114,8 @@ export class UpstashRedisStore implements DataStore {
       isLive: d.live.isLive,
       updatedAt: d.updatedAt,
       responseCount: Number(countResults[idx] ?? 0),
+      theme: d.settings?.theme ?? 'light',
+      previewSlides: d.slides.slice(0, 6),
     }));
   }
 

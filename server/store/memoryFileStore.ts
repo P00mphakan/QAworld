@@ -894,6 +894,8 @@ export class MemoryFileStore implements DataStore {
         isLive: deck.live.isLive,
         updatedAt: deck.updatedAt,
         responseCount,
+        theme: deck.settings?.theme ?? 'light',
+        previewSlides: deck.slides.slice(0, 6),
       });
     }
     summaries.sort((a, b) => b.updatedAt - a.updatedAt);

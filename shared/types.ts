@@ -693,6 +693,8 @@ export interface DeckSummary {
   isLive: boolean;
   updatedAt: number;
   responseCount: number;
+  theme?: ThemeId;
+  previewSlides?: Slide[];
 }
 
 export interface CreateDeckRequest {

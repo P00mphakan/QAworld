@@ -20,7 +20,6 @@ import {
   Trash2,
   Share2,
   LogOut,
-  Radio,
   AlertTriangle,
   Pencil,
   Check,
@@ -43,6 +42,7 @@ import { BrandLogo } from '../components/ui/BrandLogo.js';
 import { NativeDialog } from '../components/ui/NativeDialog.js';
 import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
 import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
+import { ProjectCardPreview } from '../components/projects/ProjectCardPreview.js';
 
 type NavFilter = 'home' | 'recents' | 'mine' | 'shared';
 type SortBy = 'updated' | 'title' | 'responses';
@@ -976,57 +976,17 @@ export default function ProjectsPage() {
                     const showFolderBadge = Boolean(cardFolder && (activeFolderId === null || isSearching));
                     return (
                       <article key={d.id} className="group flex flex-col">
-                        {/* 16:9 white preview card */}
-                        <div
-                          onClick={() => navigate(`/edit/${d.id}`)}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              navigate(`/edit/${d.id}`);
-                            }
+                        <ProjectCardPreview
+                          deck={d}
+                          folder={cardFolder}
+                          showFolderBadge={showFolderBadge}
+                          onOpenProject={() => navigate(`/edit/${d.id}`)}
+                          onOpenFolder={(fid) => {
+                            setNavFilter('home');
+                            setSearchQuery('');
+                            setActiveFolderId(fid);
                           }}
-                          className="relative aspect-[16/9] rounded-xl bg-white border border-[var(--ml-divider)] shadow-[var(--shadow-1)] hover:border-[var(--ml-primary)] hover:shadow-[var(--shadow-2)] transition-all p-4 flex flex-col justify-between cursor-pointer overflow-hidden"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="px-2.5 py-0.5 rounded-full bg-[var(--ml-primary-soft)] text-[var(--ml-primary)] text-[11px] font-bold tabular-nums">
-                              รหัส {formatRoomCode(d.roomCode)}
-                            </span>
-                            <BrandLogo size={16} />
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 text-xs text-[var(--ml-muted)]">
-                            <span className="tabular-nums">{d.slideCount} สไลด์</span>
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {showFolderBadge && cardFolder && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setNavFilter('home');
-                                    setSearchQuery('');
-                                    setActiveFolderId(cardFolder.id);
-                                  }}
-                                  title={`อยู่ในโฟลเดอร์ ${cardFolder.name}`}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF6E6] text-[#B45309] text-[11px] font-semibold max-w-[130px] truncate hover:bg-[#FDE8C3] cursor-pointer"
-                                >
-                                  <Folder
-                                    className="w-3 h-3 text-[#F5A623] fill-[#F5A623] shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate">{cardFolder.name}</span>
-                                </button>
-                              )}
-                              {d.isLive && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--ml-danger-soft)] text-[var(--ml-accent)] text-[11px] font-bold shrink-0">
-                                  <Radio className="w-3 h-3" aria-hidden="true" />
-                                  LIVE
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
+                        />
 
                   {/* Card Footer */}
                   <div className="mt-2.5 flex items-start justify-between gap-1.5 px-0.5">
