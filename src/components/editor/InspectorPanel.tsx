@@ -37,6 +37,7 @@ import { shortId } from '../../lib/id.js';
 import { compressImageToDataUrl } from '../../lib/imageCompress.js';
 import { getMcBarColor } from '../../wordcloud/palette.js';
 import { NativeDialog } from '../ui/NativeDialog.js';
+import { SlideTypeSelect } from './SlideTypeSelect.js';
 
 interface InspectorPanelProps {
   deck: Deck;
@@ -282,23 +283,13 @@ export function InspectorPanel({
                 htmlFor="inspector-slide-type"
                 className="block text-sm font-semibold text-[var(--ml-ink)] mb-1.5"
               >
-                ประเภทสไลด์ · Slide type
+                Slide type
               </label>
-              <select
+              <SlideTypeSelect
                 id="inspector-slide-type"
                 value={slide.type}
-                onChange={(e) => handleTypeSelect(e.target.value as SlideType)}
-                className="ml-field-input w-full text-sm font-medium cursor-pointer"
-              >
-                <option value="wordcloud">☁ Word Cloud (เมฆคำ)</option>
-                <option value="multiple_choice">📊 Multiple Choice (หลายตัวเลือก)</option>
-                <option value="open_ended">💬 Open Ended (ตอบปลายเปิด)</option>
-                <option value="qa">❓ Q&amp;A (ถาม-ตอบ &amp; โหวต)</option>
-                <option value="pin_on_image">📍 Pin on Image (ปักหมุดบนภาพ)</option>
-                <option value="select_answer">✅ Select Answer (ควิซเลือกตอบ)</option>
-                <option value="type_answer">⌨ Type Answer (ควิซพิมพ์คำตอบ)</option>
-                <option value="leaderboard">🏆 Leaderboard (เวทีรับรางวัล)</option>
-              </select>
+                onChange={(nextType) => handleTypeSelect(nextType)}
+              />
             </div>
 
             {/* Question */}
