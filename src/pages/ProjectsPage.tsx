@@ -31,6 +31,7 @@ import { formatRoomCode } from '../../shared/roomCode.js';
 import {
   PROJECT_TEMPLATES,
   SLIDE_TYPE_LABELS,
+  buildTemplatePreviewSlide,
   type TemplateId,
 } from '../../shared/templates.js';
 import type {
@@ -50,6 +51,7 @@ import { ToastContainer, type ToastItem } from '../components/ui/Toast.js';
 import { CollaborateDialog } from '../components/editor/CollaborateDialog.js';
 import { ProjectCardPreview } from '../components/projects/ProjectCardPreview.js';
 import { TemplatesSection } from '../components/projects/TemplatesSection.js';
+import { SlideStage } from '../components/results/SlideStage.js';
 
 type NavFilter = 'home' | 'recents' | 'mine' | 'shared' | 'templates';
 type SortBy = 'updated' | 'title' | 'responses';
@@ -1522,7 +1524,7 @@ export default function ProjectsPage() {
         open={newDialogOpen}
         onClose={() => setNewDialogOpen(false)}
         title="สร้างโปรเจกต์ใหม่ · New Project"
-        className="w-[540px]"
+        className="w-[680px]"
         bodyClassName="p-6"
       >
         <form onSubmit={(e) => void handleCreateProject(e)} className="mt-4 space-y-4">
@@ -1569,7 +1571,7 @@ export default function ProjectsPage() {
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-[var(--ml-ink)]">
                 สร้างจากเทมเพลต · Start from Template
@@ -1579,72 +1581,74 @@ export default function ProjectsPage() {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 max-h-[260px] overflow-y-auto pr-0.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[340px] overflow-y-auto pr-0.5 py-0.5">
+              {/* Blank Project Thumbnail Card */}
               <button
                 type="button"
                 onClick={() => setNewTemplateId('')}
-                className={`w-full rounded-xl border p-3 text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                className={`group rounded-xl border p-2 text-left transition-all cursor-pointer flex flex-col gap-2 ${
                   newTemplateId === ''
-                    ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/50 ring-1 ring-[var(--ml-primary)]'
-                    : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]/60'
+                    ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/40 ring-2 ring-[var(--ml-primary)]/40'
+                    : 'border-[var(--ml-divider)] bg-white hover:border-[var(--ml-primary)]/60'
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--ml-ink)]">
-                    Blank Project · โปรเจกต์ว่าง
+                <div className="relative aspect-[16/9] w-full rounded-lg border border-dashed border-[var(--ml-border-field)]/50 bg-[var(--ml-workspace)]/50 flex flex-col items-center justify-center gap-1 text-[var(--ml-muted)] overflow-hidden">
+                  <Plus className="w-5 h-5 text-[var(--ml-primary)]" aria-hidden="true" />
+                  <span className="text-[10px] font-semibold">Blank Canvas</span>
+                  {newTemplateId === '' && (
+                    <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[var(--ml-primary)] text-white inline-flex items-center justify-center shadow-xs">
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 px-0.5">
+                  <div className="text-xs font-bold text-[var(--ml-ink)] truncate">
+                    Blank Project
                   </div>
-                  <div className="text-xs text-[var(--ml-muted)]">
-                    เริ่มสร้างสไลด์ใหม่เองตั้งแต่ต้น
+                  <div className="text-[11px] text-[var(--ml-muted)] truncate">
+                    เริ่มจากโปรเจกต์ว่าง
                   </div>
                 </div>
-                {newTemplateId === '' && (
-                  <Check className="w-4 h-4 text-[var(--ml-primary)] shrink-0" aria-hidden="true" />
-                )}
               </button>
 
+              {/* Real Visual SlideStage Thumbnail Cards for each Template */}
               {PROJECT_TEMPLATES.map((tpl) => {
                 const selected = newTemplateId === tpl.id;
+                const previewSlide = buildTemplatePreviewSlide(tpl.id);
                 return (
                   <button
                     key={tpl.id}
                     type="button"
                     onClick={() => setNewTemplateId(tpl.id)}
-                    className={`w-full rounded-xl border p-3 text-left transition-all cursor-pointer space-y-1.5 ${
+                    className={`group rounded-xl border p-2 text-left transition-all cursor-pointer flex flex-col gap-2 ${
                       selected
-                        ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/50 ring-1 ring-[var(--ml-primary)]'
-                        : 'border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)]/60'
+                        ? 'border-[var(--ml-primary)] bg-[var(--ml-primary-soft)]/40 ring-2 ring-[var(--ml-primary)]/40'
+                        : 'border-[var(--ml-divider)] bg-white hover:border-[var(--ml-primary)]/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-sm font-semibold text-[var(--ml-ink)] truncate">
-                          {tpl.title}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${tpl.accentBg} ${tpl.accentText}`}
-                        >
-                          {tpl.slideTypes.length} สไลด์
-                        </span>
-                      </div>
+                    <div className="relative aspect-[16/9] w-full rounded-lg border border-[var(--ml-divider)]/80 bg-white overflow-hidden pointer-events-none">
+                      <SlideStage
+                        slide={previewSlide}
+                        theme="light"
+                        mode="thumbnail"
+                        showSample={true}
+                      />
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-full bg-white/90 text-[9px] font-bold text-[var(--ml-ink-2)] shadow-xs border border-black/5 tabular-nums">
+                        {tpl.slideTypes.length} สไลด์
+                      </span>
                       {selected && (
-                        <Check
-                          className="w-4 h-4 text-[var(--ml-primary)] shrink-0"
-                          aria-hidden="true"
-                        />
+                        <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[var(--ml-primary)] text-white inline-flex items-center justify-center shadow-xs">
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                        </span>
                       )}
                     </div>
-                    <div className="text-xs text-[var(--ml-muted)] line-clamp-1">
-                      {tpl.subtitle}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {tpl.slideTypes.map((st, idx) => (
-                        <span
-                          key={`${tpl.id}-${st}-${idx}`}
-                          className="px-1.5 py-0.5 rounded bg-[var(--ml-workspace)] text-[var(--ml-ink-2)] text-[10px] font-medium"
-                        >
-                          {SLIDE_TYPE_LABELS[st]}
-                        </span>
-                      ))}
+                    <div className="min-w-0 px-0.5 space-y-0.5">
+                      <div className="text-xs font-bold text-[var(--ml-ink)] truncate">
+                        {tpl.title}
+                      </div>
+                      <div className="text-[10px] text-[var(--ml-muted)] truncate">
+                        {tpl.slideTypes.map((st) => SLIDE_TYPE_LABELS[st]).join(' · ')}
+                      </div>
                     </div>
                   </button>
                 );

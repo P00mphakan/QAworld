@@ -1,4 +1,12 @@
-import type { SlideType } from './types.js';
+import {
+  DEFAULT_MC_SETTINGS,
+  DEFAULT_PIN_ON_IMAGE_SETTINGS,
+  DEFAULT_QA_SETTINGS,
+  DEFAULT_SELECT_ANSWER_SETTINGS,
+  DEFAULT_SLIDE_RUNTIME_STATE,
+  DEFAULT_WORDCLOUD_SETTINGS,
+} from './constants.js';
+import type { Slide, SlideType } from './types.js';
 
 export type TemplateId =
   | 'icebreaker'
@@ -91,4 +99,76 @@ export function isTemplateId(v: unknown): v is TemplateId {
 
 export function getTemplateMeta(id: TemplateId): ProjectTemplateMeta | undefined {
   return PROJECT_TEMPLATES.find((t) => t.id === id);
+}
+
+/**
+ * Pure isomorphic preview slide for rendering real 16:9 SlideStage thumbnails
+ * inside the New Project modal & Template gallery without needing server calls.
+ */
+export function buildTemplatePreviewSlide(templateId: TemplateId): Slide {
+  const now = 0;
+  switch (templateId) {
+    case 'icebreaker':
+      return {
+        id: 'tpl-prev-icebreaker',
+        type: 'wordcloud',
+        question: 'วันนี้คุณรู้สึกอย่างไรบ้าง? บอกเราด้วยคำสั้นๆ',
+        state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+        settings: { ...DEFAULT_WORDCLOUD_SETTINGS },
+        createdAt: now,
+        updatedAt: now,
+      };
+    case 'quiz_competition':
+      return {
+        id: 'tpl-prev-quiz',
+        type: 'select_answer',
+        question: 'ข้อใดช่วยให้งานนำเสนอแบบมีส่วนร่วมได้ผลดีที่สุด?',
+        state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+        options: [
+          { id: 'a', label: 'บรรยายฝ่ายเดียว', isCorrect: false },
+          { id: 'b', label: 'ให้ผู้ฟังร่วมโหวตและตอบสด', isCorrect: true },
+          { id: 'c', label: 'ใส่ข้อความยาวในสไลด์เดียว', isCorrect: false },
+          { id: 'd', label: 'ข้ามช่วงสรุปประเด็น', isCorrect: false },
+        ],
+        settings: { ...DEFAULT_SELECT_ANSWER_SETTINGS, timerSeconds: 20 },
+        createdAt: now,
+        updatedAt: now,
+      };
+    case 'townhall_qa':
+      return {
+        id: 'tpl-prev-qa',
+        type: 'qa',
+        question: 'มีคำถามอะไรอยากถามวิทยากรหรือทีมงานไหม?',
+        state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+        settings: { ...DEFAULT_QA_SETTINGS },
+        createdAt: now,
+        updatedAt: now,
+      };
+    case 'visual_feedback':
+      return {
+        id: 'tpl-prev-pin',
+        type: 'pin_on_image',
+        question: 'ปักหมุดลงบนตำแหน่งที่คุณสนใจมากที่สุดบนภาพนี้',
+        state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+        settings: { ...DEFAULT_PIN_ON_IMAGE_SETTINGS },
+        createdAt: now,
+        updatedAt: now,
+      };
+    case 'all_in_one':
+      return {
+        id: 'tpl-prev-all',
+        type: 'multiple_choice',
+        question: 'รูปแบบกิจกรรมที่คุณชอบมากที่สุด? (ครบทั้ง 8 แบบ)',
+        state: { ...DEFAULT_SLIDE_RUNTIME_STATE },
+        options: [
+          { id: 'a', label: 'Word Cloud' },
+          { id: 'b', label: 'Live Quiz' },
+          { id: 'c', label: 'Q&A' },
+          { id: 'd', label: 'Pin on Image' },
+        ],
+        settings: { ...DEFAULT_MC_SETTINGS },
+        createdAt: now,
+        updatedAt: now,
+      };
+  }
 }
