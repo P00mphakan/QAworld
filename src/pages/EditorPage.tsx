@@ -32,6 +32,7 @@ import type {
 } from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
+import { bgmEngine } from '../lib/bgmEngine.js';
 import { copyToClipboard, formatCount } from '../lib/format.js';
 import { buildJoinUrl, isLoopbackHost, resolveJoinBaseUrl } from '../lib/serverInfo.js';
 import { BrandLogo } from '../components/ui/BrandLogo.js';
@@ -569,6 +570,7 @@ export default function EditorPage() {
 
   const handlePresent = useCallback(() => {
     if (!deck) return;
+    bgmEngine.stop();
     const url = `/present/${deck.roomCode}?slide=${Math.max(0, selectedIndex)}`;
     window.open(url, 'dentlive-present');
   }, [deck, selectedIndex]);

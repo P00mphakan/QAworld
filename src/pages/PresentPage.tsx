@@ -472,6 +472,12 @@ export default function PresentPage() {
     bgmTrack !== 'none' && (bgmTrack !== 'custom' || Boolean(customAudioUrl));
 
   useEffect(() => {
+    return bgmEngine.subscribe((state) => {
+      setBgmPlaying(state.playing && !state.muted);
+    });
+  }, []);
+
+  useEffect(() => {
     if (!hasBgm) {
       bgmEngine.stop();
       setBgmPlaying(false);

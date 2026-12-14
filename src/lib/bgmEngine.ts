@@ -52,7 +52,30 @@ const NOTES = {
 
 type BuiltInTrackId = Exclude<BgmTrackId, 'none' | 'custom'>;
 
+export interface BgmEngineState {
+  playing: boolean;
+  muted: boolean;
+  track: BgmTrackId;
+}
+
+type BgmStateListener = (state: BgmEngineState) => void;
+
+const BGM_SYNC_CHANNEL = 'dent-qa-bgm-sync';
+const BGM_SYNC_STORAGE_KEY = 'dent-qa-bgm-sync';
+
+function createTabId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export class BgmEngine {
+  private readonly tabId: string = createTabId();
+  private channel: BroadcastChannel | null = null;
+  private listeners = new Set<BgmStateListener>();
+  private playGeneration = 0;
+
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private loopTimer: number | null = null;
@@ -64,6 +87,78 @@ export class BgmEngine {
   private volume = 0.6;
   private muted = false;
   private playing = false;
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.channel = new BroadcastChannel(BGM_SYNC_CHANNEL);
+        this.channel.addEventListener('message', (event: MessageEvent) => {
+          this.handleSyncMessage(event.data);
+        });
+      } catch {
+        this.channel = null;
+      }
+    }
+
+    window.addEventListener('storage', (event: StorageEvent) => {
+      if (event.key !== BGM_SYNC_STORAGE_KEY || !event.newValue) return;
+      try {
+        const parsed: unknown = JSON.parse(event.newValue);
+        this.handleSyncMessage(parsed);
+      } catch {
+        // ignore malformed payload
+      }
+    });
+  }
+
+  private handleSyncMessage(data: unknown): void {
+    if (!data || typeof data !== 'object') return;
+    const msg = data as { type?: unknown; tabId?: unknown };
+    if (msg.type === 'BGM_CLAIM' && typeof msg.tabId === 'string' && msg.tabId !== this.tabId) {
+      this.stop();
+    }
+  }
+
+  private broadcastClaim(): void {
+    const payload = { type: 'BGM_CLAIM', tabId: this.tabId };
+    if (this.channel) {
+      try {
+        this.channel.postMessage(payload);
+      } catch {
+        // ignore channel errors
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          BGM_SYNC_STORAGE_KEY,
+          JSON.stringify({ ...payload, ts: Date.now() }),
+        );
+      } catch {
+        // ignore storage quota/privacy errors
+      }
+    }
+  }
+
+  private notifyListeners(): void {
+    const snapshot = this.getState();
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  subscribe(listener: BgmStateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   private ensureAudioCtx(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -214,8 +309,13 @@ export class BgmEngine {
     trackId: BgmTrackId,
     options?: { customUrl?: string | null; volume?: number; muted?: boolean },
   ): Promise<boolean> {
-    this.stop();
-    if (trackId === 'none') return false;
+    this.stopInternal(false);
+    const gen = ++this.playGeneration;
+
+    if (trackId === 'none') {
+      this.notifyListeners();
+      return false;
+    }
 
     this.activeTrack = trackId;
     this.customUrl = options?.customUrl ?? null;
@@ -223,7 +323,11 @@ export class BgmEngine {
     if (options?.muted !== undefined) this.muted = options.muted;
 
     if (trackId === 'custom') {
-      if (!this.customUrl) return false;
+      if (!this.customUrl) {
+        this.activeTrack = 'none';
+        this.notifyListeners();
+        return false;
+      }
       if (!this.customAudioEl) {
         this.customAudioEl = new Audio();
       }
@@ -233,25 +337,47 @@ export class BgmEngine {
       this.customAudioEl.muted = this.muted;
       try {
         await this.customAudioEl.play();
+        if (gen !== this.playGeneration) {
+          this.customAudioEl.pause();
+          return false;
+        }
         this.playing = true;
+        this.broadcastClaim();
+        this.notifyListeners();
         return true;
       } catch {
-        this.playing = false;
+        if (gen === this.playGeneration) {
+          this.playing = false;
+          this.activeTrack = 'none';
+          this.notifyListeners();
+        }
         return false;
       }
     }
 
     const ctx = this.ensureAudioCtx();
-    if (!ctx || !this.masterGain) return false;
+    if (!ctx || !this.masterGain) {
+      this.activeTrack = 'none';
+      this.notifyListeners();
+      return false;
+    }
     try {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
     } catch {
+      if (gen === this.playGeneration) {
+        this.activeTrack = 'none';
+        this.notifyListeners();
+      }
       return false;
     }
 
-    if (ctx.state !== 'running') {
+    if (gen !== this.playGeneration || ctx.state !== 'running') {
+      if (gen === this.playGeneration) {
+        this.activeTrack = 'none';
+        this.notifyListeners();
+      }
       return false;
     }
 
@@ -260,6 +386,8 @@ export class BgmEngine {
     const stepMs = 60000 / meta.bpm / 2;
     this.stepIndex = 0;
     this.playing = true;
+    this.broadcastClaim();
+    this.notifyListeners();
     this.playSynthStep(trackId, this.stepIndex++);
     this.loopTimer = window.setInterval(() => {
       if (!this.playing) return;
@@ -268,7 +396,9 @@ export class BgmEngine {
     return true;
   }
 
-  stop(): void {
+  private stopInternal(notify: boolean): void {
+    this.playGeneration++;
+    const hadActivity = this.playing || this.activeTrack !== 'none';
     if (this.loopTimer !== null) {
       window.clearInterval(this.loopTimer);
       this.loopTimer = null;
@@ -283,9 +413,17 @@ export class BgmEngine {
     }
     this.playing = false;
     this.activeTrack = 'none';
+    if (notify && hadActivity) {
+      this.notifyListeners();
+    }
+  }
+
+  stop(): void {
+    this.stopInternal(true);
   }
 
   setMuted(muted: boolean): void {
+    const changed = this.muted !== muted;
     this.muted = muted;
     if (this.customAudioEl) {
       this.customAudioEl.muted = muted;
@@ -296,6 +434,9 @@ export class BgmEngine {
         this.audioCtx.currentTime,
         0.04,
       );
+    }
+    if (changed) {
+      this.notifyListeners();
     }
   }
 

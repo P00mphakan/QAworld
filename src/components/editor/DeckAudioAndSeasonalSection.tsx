@@ -46,7 +46,24 @@ export function DeckAudioAndSeasonalSection({
   const activeSeasonalEvents = useMemo(() => getActiveSeasonalEvents(), []);
 
   useEffect(() => {
+    const unsubscribe = bgmEngine.subscribe((state) => {
+      if (!state.playing) {
+        setPreviewTrack(null);
+      } else {
+        setPreviewTrack(state.track === 'none' ? null : state.track);
+      }
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        bgmEngine.stop();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       bgmEngine.stop();
     };
   }, []);
