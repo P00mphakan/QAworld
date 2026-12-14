@@ -97,7 +97,7 @@ export interface DataStore {
     patch: Partial<
       Pick<
         StoredUser,
-        'displayName' | 'avatarUrl' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
+        'displayName' | 'avatarUrl' | 'customAudio' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
       >
     >,
   ): Promise<UserAccount | null>;

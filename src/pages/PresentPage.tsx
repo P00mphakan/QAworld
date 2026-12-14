@@ -15,6 +15,7 @@ import type {
 } from '../../shared/types.js';
 import { api, ApiError } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
+import { bgmEngine } from '../lib/bgmEngine.js';
 import { formatCount } from '../lib/format.js';
 import {
   buildJoinUrl,
@@ -38,7 +39,7 @@ export default function PresentPage() {
   const { code: rawCode } = useParams<{ code: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { clearUser } = useAuth();
+  const { user, clearUser } = useAuth();
 
   const code = rawCode ? parseRoomCode(rawCode) : null;
   const requestedSlideIdx = searchParams.get('slide');
@@ -64,6 +65,7 @@ export default function PresentPage() {
   const [helpDialogOpen, setHelpDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [bgmPlaying, setBgmPlaying] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [baseUrlRev, setBaseUrlRev] = useState(0);
   const [shortcutsDisabled, setShortcutsDisabledState] = useState(() => getShortcutsDisabled());
@@ -463,6 +465,51 @@ export default function PresentPage() {
     [deck, showToast],
   );
 
+  const bgmTrack = deck?.settings.bgmTrack ?? 'none';
+  const bgmVolume = deck?.settings.bgmVolume ?? 0.6;
+  const customAudioUrl = user?.customAudio?.url ?? null;
+  const hasBgm =
+    bgmTrack !== 'none' && (bgmTrack !== 'custom' || Boolean(customAudioUrl));
+
+  useEffect(() => {
+    if (!hasBgm) {
+      bgmEngine.stop();
+      setBgmPlaying(false);
+      return;
+    }
+    let cancelled = false;
+    void bgmEngine
+      .play(bgmTrack, {
+        customUrl: customAudioUrl,
+        volume: bgmVolume,
+        muted: false,
+      })
+      .then((started) => {
+        if (!cancelled) setBgmPlaying(started);
+      });
+    return () => {
+      cancelled = true;
+      bgmEngine.stop();
+    };
+  }, [hasBgm, bgmTrack, customAudioUrl, bgmVolume]);
+
+  const toggleBgm = useCallback(async () => {
+    if (!hasBgm) return;
+    const state = bgmEngine.getState();
+    if (!state.playing) {
+      const started = await bgmEngine.play(bgmTrack, {
+        customUrl: customAudioUrl,
+        volume: bgmVolume,
+        muted: false,
+      });
+      setBgmPlaying(started);
+      return;
+    }
+    const nextMuted = !state.muted;
+    bgmEngine.setMuted(nextMuted);
+    setBgmPlaying(!nextMuted);
+  }, [hasBgm, bgmTrack, customAudioUrl, bgmVolume]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -549,6 +596,9 @@ export default function PresentPage() {
       } else if (lower === 'f') {
         e.preventDefault();
         void toggleFullscreen();
+      } else if (lower === 'm') {
+        e.preventDefault();
+        void toggleBgm();
       }
     };
 
@@ -567,6 +617,7 @@ export default function PresentPage() {
     toggleHide,
     handleQuizAction,
     toggleFullscreen,
+    toggleBgm,
     wakeControls,
   ]);
 
@@ -731,6 +782,7 @@ export default function PresentPage() {
               slide={activeSlide}
               aggregate={aggregates[activeSlide.id]}
               theme={theme}
+              seasonalTheme={deck.settings.seasonalTheme}
               mode="present"
               showNamesInFeed={deck.settings.showNamesInFeed}
               showPinHeatmap={showPinHeatmap}
@@ -762,6 +814,8 @@ export default function PresentPage() {
         showFeed={showFeed}
         showPinHeatmap={showPinHeatmap}
         isFullscreen={isFullscreen}
+        hasBgm={hasBgm}
+        bgmPlaying={bgmPlaying}
         theme={theme}
         shortcutsDisabled={shortcutsDisabled}
         onPrev={() => {
@@ -782,6 +836,7 @@ export default function PresentPage() {
         onQuizAction={(action) => void handleQuizAction(action)}
         onOpenLeaderboard={() => setLeaderboardOpen(true)}
         onToggleFullscreen={() => void toggleFullscreen()}
+        onToggleBgm={() => void toggleBgm()}
         onChangeTheme={(t) => void changeTheme(t)}
         onResetCurrentSlide={() => setResetDialogOpen(true)}
         onBackToEditor={() => navigate(`/edit/${deck.id}`)}

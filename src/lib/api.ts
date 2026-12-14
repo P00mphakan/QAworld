@@ -286,6 +286,50 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
+  async uploadCustomBgm(file: File): Promise<{
+    ok: true;
+    customAudio: NonNullable<UserAccount['customAudio']>;
+    user: UserAccount;
+  }> {
+    const res = await fetch('/api/auth/bgm', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': file.type || 'audio/mpeg',
+        'X-File-Name': encodeURIComponent(file.name || 'custom-bgm.mp3'),
+      },
+      body: file,
+    });
+    const text = await res.text();
+    let payload: unknown = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+    if (!res.ok) {
+      const errObj =
+        payload && typeof payload === 'object' && 'error' in payload
+          ? (payload as { error?: { code?: ErrorCode; message?: string; field?: string } }).error
+          : undefined;
+      throw new ApiError(
+        res.status,
+        errObj?.code ?? 'BAD_REQUEST',
+        errObj?.message ?? `Upload failed (${res.status})`,
+        errObj?.field ? { field: errObj.field } : undefined,
+      );
+    }
+    return payload as {
+      ok: true;
+      customAudio: NonNullable<UserAccount['customAudio']>;
+      user: UserAccount;
+    };
+  },
+  deleteCustomBgm(): Promise<{ ok: true; customAudio: null; user: UserAccount }> {
+    return request('/api/auth/bgm', {
+      method: 'DELETE',
+    });
+  },
   searchUsers(q: string): Promise<UserSearchResponse> {
     return request(`/api/users/search?q=${encodeURIComponent(q)}`);
   },

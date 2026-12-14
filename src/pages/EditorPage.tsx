@@ -968,6 +968,7 @@ export default function EditorPage() {
                             slide={s}
                             aggregate={aggregates[s.id]}
                             theme={deck.settings.theme}
+                            seasonalTheme={deck.settings.seasonalTheme}
                             mode="thumbnail"
                             showSample
                           />
@@ -993,6 +994,7 @@ export default function EditorPage() {
                       slide={selectedSlide}
                       aggregate={selectedAgg}
                       theme={deck.settings.theme}
+                      seasonalTheme={deck.settings.seasonalTheme}
                       mode="editor"
                       showSample={showSample}
                       showNamesInFeed={deck.settings.showNamesInFeed}

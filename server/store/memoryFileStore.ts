@@ -806,6 +806,7 @@ export class MemoryFileStore implements DataStore {
       email: u.email,
       displayName: u.displayName,
       ...(u.avatarUrl !== undefined ? { avatarUrl: u.avatarUrl } : {}),
+      ...(u.customAudio !== undefined ? { customAudio: u.customAudio } : {}),
       ...(u.emailVerified !== undefined ? { emailVerified: u.emailVerified } : {}),
       ...(u.language !== undefined ? { language: u.language } : {}),
       createdAt: u.createdAt,
@@ -857,7 +858,7 @@ export class MemoryFileStore implements DataStore {
     patch: Partial<
       Pick<
         StoredUser,
-        'displayName' | 'avatarUrl' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
+        'displayName' | 'avatarUrl' | 'customAudio' | 'emailVerified' | 'language' | 'passwordHash' | 'tokenMinIat'
       >
     >,
   ): Promise<UserAccount | null> {
@@ -866,6 +867,7 @@ export class MemoryFileStore implements DataStore {
     if (!u) return null;
     if (patch.displayName !== undefined) u.displayName = patch.displayName;
     if (patch.avatarUrl !== undefined) u.avatarUrl = patch.avatarUrl;
+    if (patch.customAudio !== undefined) u.customAudio = patch.customAudio;
     if (patch.emailVerified !== undefined) u.emailVerified = patch.emailVerified;
     if (patch.language !== undefined) u.language = patch.language;
     if (patch.passwordHash !== undefined) u.passwordHash = patch.passwordHash;

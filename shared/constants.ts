@@ -82,6 +82,9 @@ export const LIMITS = {
   feedBufferMax: 200,
   feedPageMax: 50,
 
+  // Custom background audio (1 per user, stored via Vercel Blob / local fallback)
+  customAudioMaxBytes: 4 * 1024 * 1024,
+
   // Accounts & auth
   usernameMin: 3,
   usernameMax: 24,
@@ -117,6 +120,9 @@ export const DEFAULT_DECK_SETTINGS: Readonly<DeckSettings> = {
   showResultsOnPhones: false,
   showQrOnSlides: true,
   language: 'th',
+  bgmTrack: 'none',
+  bgmVolume: 0.6,
+  seasonalTheme: 'none',
 };
 
 export const DEFAULT_SLIDE_RUNTIME_STATE: Readonly<SlideRuntimeState> = {

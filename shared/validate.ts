@@ -96,6 +96,34 @@ export function validateDeckSettingsPatch(
     }
     patch.showQrOnSlides = obj.showQrOnSlides;
   }
+  if (obj.bgmTrack !== undefined) {
+    if (
+      obj.bgmTrack !== 'none' &&
+      obj.bgmTrack !== 'sunny_marimba' &&
+      obj.bgmTrack !== 'gentle_quiz' &&
+      obj.bgmTrack !== 'acoustic_cafe' &&
+      obj.bgmTrack !== 'custom'
+    ) {
+      return fail('VALIDATION_FAILED', 'Invalid bgmTrack', 'settings.bgmTrack');
+    }
+    patch.bgmTrack = obj.bgmTrack;
+  }
+  if (obj.bgmVolume !== undefined) {
+    if (typeof obj.bgmVolume !== 'number' || !Number.isFinite(obj.bgmVolume) || obj.bgmVolume < 0 || obj.bgmVolume > 1) {
+      return fail('VALIDATION_FAILED', 'bgmVolume must be between 0 and 1', 'settings.bgmVolume');
+    }
+    patch.bgmVolume = Math.round(obj.bgmVolume * 100) / 100;
+  }
+  if (obj.seasonalTheme !== undefined) {
+    if (
+      obj.seasonalTheme !== 'none' &&
+      obj.seasonalTheme !== 'christmas' &&
+      obj.seasonalTheme !== 'new_year'
+    ) {
+      return fail('VALIDATION_FAILED', 'Invalid seasonalTheme', 'settings.seasonalTheme');
+    }
+    patch.seasonalTheme = obj.seasonalTheme;
+  }
 
   return { ok: true, value: patch };
 }

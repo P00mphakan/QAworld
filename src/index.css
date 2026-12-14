@@ -566,3 +566,32 @@ html:has(dialog:modal) {
     page-break-inside: avoid;
   }
 }
+
+/* Seasonal gentle hanging sway (respects reduced motion) */
+@keyframes seasonalSway {
+  0%, 100% {
+    transform: rotate(-2.5deg);
+  }
+  50% {
+    transform: rotate(2.5deg);
+  }
+}
+
+.seasonal-sway {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: seasonalSway 4.2s ease-in-out infinite;
+}
+
+.seasonal-sway-slow {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: seasonalSway 5.4s ease-in-out infinite reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seasonal-sway,
+  .seasonal-sway-slow {
+    animation: none;
+  }
+}

@@ -7,6 +7,7 @@ import type {
   OpenEndedAggregate,
   PinOnImageAggregate,
   QaAggregate,
+  SeasonalThemeId,
   SelectAnswerAggregate,
   Slide,
   SlideAggregate,
@@ -25,12 +26,14 @@ import { SelectAnswerView } from './SelectAnswerView.js';
 import { TypeAnswerView } from './TypeAnswerView.js';
 import { LeaderboardView } from './LeaderboardView.js';
 import { QuizCountdownBadge } from './QuizCountdownBadge.js';
+import { SeasonalOverlay } from './SeasonalOverlay.js';
 
 interface SlideStageProps {
   deckId?: DeckId;
   slide: Slide;
   aggregate?: SlideAggregate;
   theme: ThemeId;
+  seasonalTheme?: SeasonalThemeId;
   mode: 'editor' | 'thumbnail' | 'present';
   showSample?: boolean;
   showNamesInFeed?: boolean;
@@ -82,6 +85,7 @@ export function SlideStage({
   slide,
   aggregate,
   theme,
+  seasonalTheme,
   mode,
   showSample = false,
   showNamesInFeed = true,
@@ -127,12 +131,13 @@ export function SlideStage({
   return (
     <div
       data-theme={theme}
-      className={`slide-stage w-full h-full flex flex-col ${className}`}
+      className={`slide-stage relative overflow-hidden w-full h-full flex flex-col ${className}`}
     >
-      {joinBar && <div className="shrink-0 w-full">{joinBar}</div>}
+      <SeasonalOverlay theme={theme} seasonalTheme={seasonalTheme} compact={isThumb} />
+      {joinBar && <div className="shrink-0 w-full relative z-10">{joinBar}</div>}
 
       <div
-        className="flex-1 min-h-0 flex relative"
+        className="flex-1 min-h-0 flex relative z-10"
         style={{
           paddingLeft: 'calc(72 * var(--u))',
           paddingRight: hasRightRail ? 'calc(48 * var(--u))' : 'calc(72 * var(--u))',

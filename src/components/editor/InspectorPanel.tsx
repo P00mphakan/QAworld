@@ -37,6 +37,7 @@ import { shortId } from '../../lib/id.js';
 import { compressImageToDataUrl } from '../../lib/imageCompress.js';
 import { getMcBarColor } from '../../wordcloud/palette.js';
 import { NativeDialog } from '../ui/NativeDialog.js';
+import { DeckAudioAndSeasonalSection } from './DeckAudioAndSeasonalSection.js';
 import { SlideTypeSelect } from './SlideTypeSelect.js';
 
 interface InspectorPanelProps {
@@ -1220,6 +1221,13 @@ export function InspectorPanel({
                 />
               </label>
             </div>
+
+            {/* Background Music & Seasonal Event Themes */}
+            <DeckAudioAndSeasonalSection
+              deck={deck}
+              onUpdateDeckSettings={onUpdateDeckSettings}
+              onNotify={onNotify}
+            />
           </>
         ) : (
           /* Responses Tab */

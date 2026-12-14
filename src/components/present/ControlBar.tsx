@@ -19,6 +19,8 @@ import {
   CheckCircle2,
   Trophy,
   Flame,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { Slide, SlideId, ThemeId } from '../../../shared/types.js';
 
@@ -33,6 +35,8 @@ interface ControlBarProps {
   showFeed: boolean;
   showPinHeatmap: boolean;
   isFullscreen: boolean;
+  hasBgm?: boolean;
+  bgmPlaying?: boolean;
   theme: ThemeId;
   shortcutsDisabled: boolean;
   onPrev: () => void;
@@ -47,6 +51,7 @@ interface ControlBarProps {
   onQuizAction: (action: 'start' | 'reveal' | 'reset_timer') => void;
   onOpenLeaderboard: () => void;
   onToggleFullscreen: () => void;
+  onToggleBgm?: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onResetCurrentSlide: () => void;
   onBackToEditor: () => void;
@@ -67,6 +72,8 @@ export function ControlBar({
   showFeed,
   showPinHeatmap,
   isFullscreen,
+  hasBgm = false,
+  bgmPlaying = false,
   theme,
   shortcutsDisabled,
   onPrev,
@@ -81,6 +88,7 @@ export function ControlBar({
   onQuizAction,
   onOpenLeaderboard,
   onToggleFullscreen,
+  onToggleBgm,
   onChangeTheme,
   onResetCurrentSlide,
   onBackToEditor,
@@ -435,6 +443,26 @@ export function ControlBar({
         >
           <MessageSquare className="w-4 h-4" aria-hidden="true" />
         </button>
+
+        {hasBgm && onToggleBgm && (
+          <button
+            type="button"
+            onClick={onToggleBgm}
+            aria-pressed={bgmPlaying}
+            title={bgmPlaying ? 'ปิดเสียงเพลงพื้นหลัง (M)' : 'เปิดเสียงเพลงพื้นหลัง (M)'}
+            aria-label={bgmPlaying ? 'ปิดเสียงเพลงพื้นหลัง' : 'เปิดเสียงเพลงพื้นหลัง'}
+            aria-keyshortcuts="m"
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer ${
+              bgmPlaying ? 'bg-[var(--ml-primary-soft)] text-[var(--ml-primary)]' : hoverBtn
+            }`}
+          >
+            {bgmPlaying ? (
+              <Volume2 className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <VolumeX className="w-4 h-4" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

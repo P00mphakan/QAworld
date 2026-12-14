@@ -26,8 +26,23 @@ export type SlideType =
   | 'type_answer'
   | 'leaderboard';
 export type ThemeId = 'light' | 'warm' | 'dark';
+export type BgmTrackId =
+  | 'none'
+  | 'sunny_marimba'
+  | 'gentle_quiz'
+  | 'acoustic_cafe'
+  | 'custom';
+export type SeasonalThemeId = 'none' | 'christmas' | 'new_year';
 export type UiLanguage = 'th' | 'en';
 export type StorageMode = 'redis' | 'memory';
+
+export interface UserCustomAudio {
+  url: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: number;
+}
 
 // ───────────────────────────── User Accounts, Collaborators & Logs ─────────────────────────────
 export interface UserAccount {
@@ -36,6 +51,7 @@ export interface UserAccount {
   email: string;
   displayName: string;
   avatarUrl?: string | null;
+  customAudio?: UserCustomAudio | null;
   emailVerified?: boolean;
   language?: UiLanguage;
   createdAt: number;
@@ -96,6 +112,9 @@ export interface DeckSettings {
   showResultsOnPhones: boolean;
   showQrOnSlides: boolean;
   language: UiLanguage;
+  bgmTrack?: BgmTrackId;
+  bgmVolume?: number;
+  seasonalTheme?: SeasonalThemeId;
 }
 
 export interface LiveState {

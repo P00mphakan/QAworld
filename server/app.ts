@@ -91,6 +91,12 @@ import {
   validateWordCloudSubmission,
 } from '../shared/validate.js';
 import { buildCsvFilename, buildExportCsv } from './csv.js';
+import {
+  deleteUserCustomAudioAsset,
+  isBlobStorageConfigured,
+  resolveLocalAudioPath,
+  saveUserCustomAudio,
+} from './audioBlob.js';
 import { AppError } from './errors.js';
 import { verifyEmailDomainExists } from './emailVerify.js';
 import { detectLanInfo } from './lan.js';
@@ -267,6 +273,7 @@ async function getAuthUser(req: Request, store: DataStore): Promise<UserAccount 
     email: stored.email,
     displayName: stored.displayName,
     ...(stored.avatarUrl !== undefined ? { avatarUrl: stored.avatarUrl } : {}),
+    ...(stored.customAudio !== undefined ? { customAudio: stored.customAudio } : {}),
     ...(stored.emailVerified !== undefined ? { emailVerified: stored.emailVerified } : {}),
     ...(stored.language !== undefined ? { language: stored.language } : {}),
     createdAt: stored.createdAt,
@@ -1173,6 +1180,7 @@ export function createApp(): express.Express {
         email: stored.email,
         displayName: stored.displayName,
         ...(stored.avatarUrl !== undefined ? { avatarUrl: stored.avatarUrl } : {}),
+        ...(stored.customAudio !== undefined ? { customAudio: stored.customAudio } : {}),
         ...(stored.emailVerified !== undefined ? { emailVerified: stored.emailVerified } : {}),
         ...(stored.language !== undefined ? { language: stored.language } : {}),
         createdAt: stored.createdAt,
@@ -1245,6 +1253,89 @@ export function createApp(): express.Express {
       res.json({ ok: true, user: updated });
     }),
   );
+
+  // ── User Custom Background Audio (1 file per user, <= 4 MB, Vercel Blob + local fallback) ──
+  app.get(
+    '/api/auth/bgm',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        customAudio: user.customAudio ?? null,
+        blobConfigured: isBlobStorageConfigured(),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/auth/bgm',
+    express.raw({
+      type: ['audio/*', 'application/octet-stream'],
+      limit: LIMITS.customAudioMaxBytes + 1024,
+    }),
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType =
+        (typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '') ||
+        'audio/mpeg';
+      const rawFileNameHeader = req.headers['x-file-name'];
+      let fileName = 'custom-bgm.mp3';
+      if (typeof rawFileNameHeader === 'string' && rawFileNameHeader.trim()) {
+        try {
+          fileName = decodeURIComponent(rawFileNameHeader.trim());
+        } catch {
+          fileName = rawFileNameHeader.trim();
+        }
+      }
+
+      const customAudio = await saveUserCustomAudio({
+        userId: user.id,
+        buffer,
+        mimeType,
+        fileName,
+        previousUrl: user.customAudio?.url ?? null,
+      });
+
+      const updated = await store.updateUser(user.id, { customAudio });
+      if (!updated) throw new AppError('USER_NOT_FOUND', 'User not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, customAudio, user: updated });
+    }),
+  );
+
+  app.delete(
+    '/api/auth/bgm',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      if (user.customAudio?.url) {
+        await deleteUserCustomAudioAsset(user.customAudio.url);
+      }
+      const updated = await store.updateUser(user.id, { customAudio: null });
+      if (!updated) throw new AppError('USER_NOT_FOUND', 'User not found');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, customAudio: null, user: updated });
+    }),
+  );
+
+  app.get('/api/audio/local/:fileName', (req, res) => {
+    const resolved = resolveLocalAudioPath(String(req.params.fileName ?? ''));
+    if (!resolved) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', resolved.mime);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(resolved.filePath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).end();
+      }
+    });
+  });
 
   app.patch(
     '/api/auth/email',

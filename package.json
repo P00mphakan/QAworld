@@ -20,6 +20,7 @@
   "dependencies": {
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@fontsource/sarabun": "^5.3.1",
+    "@vercel/blob": "^2.9.0",
     "express": "^4.21.2",
     "lucide-react": "^1.89.0",
     "qrcode": "^1.5.4",
