@@ -316,22 +316,22 @@ export default function AccountSettingsPage() {
   };
 
   return (
-    <div className="min-h-dvh bg-[var(--ml-canvas)] text-[var(--ml-ink)] flex flex-col">
+    <div className="min-h-dvh bg-[var(--ml-canvas)] text-[var(--ml-ink)] flex flex-col overflow-x-clip">
       {/* Top Header */}
-      <header className="h-16 px-4 sm:px-8 border-b border-[var(--ml-divider)] bg-[var(--ml-canvas)] flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+      <header className="h-16 px-4 sm:px-8 border-b border-[var(--ml-divider)] bg-[var(--ml-canvas)] flex items-center justify-between gap-2 sm:gap-4">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="h-9 px-3.5 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs sm:text-sm font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            className="h-9 px-2.5 sm:px-3.5 rounded-full border border-[var(--ml-divider)] bg-white hover:bg-[var(--ml-surface-hover)] text-xs sm:text-sm font-semibold text-[var(--ml-ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>กลับหน้าหลัก</span>
           </button>
-          <BrandLogo size={26} />
+          <BrandLogo size={24} className="whitespace-nowrap min-w-0" />
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           {user.avatarUrl ? (
             <img
               src={user.avatarUrl}
@@ -360,7 +360,7 @@ export default function AccountSettingsPage() {
                 <h2 id="section-name-image" className="m-0 text-lg font-bold text-[var(--ml-ink)]">
                   Name &amp; image
                 </h2>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   {user.avatarUrl ? (
                     <img
                       src={user.avatarUrl}
@@ -372,7 +372,7 @@ export default function AccountSettingsPage() {
                       {getInitials(user.displayName)}
                     </span>
                   )}
-                  <span className="text-sm text-[var(--ml-ink-2)] truncate">
+                  <span className="text-sm text-[var(--ml-ink-2)] truncate min-w-0">
                     Logged in as <strong className="font-semibold text-[var(--ml-ink)]">{user.displayName}</strong>.
                   </span>
                 </div>
@@ -527,8 +527,8 @@ export default function AccountSettingsPage() {
                   </div>
                 )}
 
-                <p className="m-0 text-sm text-[var(--ml-ink-2)]">
-                  Your email is <span className="font-medium text-[var(--ml-ink)]">{user.email}</span>
+                <p className="m-0 text-sm text-[var(--ml-ink-2)] break-words">
+                  Your email is <span className="font-medium text-[var(--ml-ink)] break-all">{user.email}</span>
                 </p>
               </div>
 
