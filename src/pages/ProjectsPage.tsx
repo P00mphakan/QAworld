@@ -27,6 +27,7 @@ import {
   ArrowLeft,
   Sparkles,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
 import { formatRoomCode } from '../../shared/roomCode.js';
 import {
@@ -897,6 +898,21 @@ export default function ProjectsPage() {
                       <Settings className="w-4 h-4 text-[var(--ml-ink-2)]" aria-hidden="true" />
                       <span>Account settings</span>
                     </button>
+
+                    {user.email.trim().toLowerCase() === 'poomphakan@gmail.com' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          navigate('/owner-admin');
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-sm font-medium text-[var(--ml-ink)] hover:bg-[var(--ml-surface-hover)] flex items-center gap-2.5 cursor-pointer transition-colors"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-[#4353D6]" aria-hidden="true" />
+                        <span>Owner Analytics</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

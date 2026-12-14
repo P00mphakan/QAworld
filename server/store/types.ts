@@ -1,9 +1,11 @@
 import type {
+  AnalyticsSnapshot,
   Deck,
   DeckId,
   DeckSummary,
   FeedItem,
   FolderId,
+  GeoActivityItem,
   MySlideStatus,
   OptionId,
   Participant,
@@ -89,6 +91,7 @@ export interface DataStore {
   getStoredUserById(id: UserId): Promise<StoredUser | null>;
   findUserByIdentifier(identifier: string): Promise<StoredUser | null>;
   searchUsers(query: string, limit?: number): Promise<UserAccount[]>;
+  listAllUsers(): Promise<UserAccount[]>;
   updateUser(
     userId: UserId,
     patch: Partial<
@@ -215,4 +218,8 @@ export interface DataStore {
     limit: number,
     windowS: number,
   ): Promise<{ allowed: boolean; retryAfterS: number }>;
+
+  // Owner Analytics (PDPA-safe, no IPs stored)
+  recordAnalyticsEvent(item: GeoActivityItem): Promise<void>;
+  getAnalyticsSnapshot(days?: number): Promise<AnalyticsSnapshot>;
 }

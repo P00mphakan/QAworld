@@ -41,6 +41,7 @@ import type {
   Slide,
   SlideAggregate,
   SlideId,
+  SlideType,
   SubmissionId,
   SubmissionRecord,
   SubmitRequest,
@@ -52,6 +53,75 @@ import type {
   UserSearchResponse,
   WordRespondentsResponse,
 } from '../../shared/types.js';
+
+export type AnalyticsEventKind = 'visit' | 'join' | 'submit' | 'signup';
+export type DeviceKind = 'mobile' | 'tablet' | 'desktop';
+
+export interface GeoActivityItem {
+  at: number;
+  event: AnalyticsEventKind;
+  country: string;
+  region: string;
+  city: string;
+  device: DeviceKind;
+  path?: string;
+}
+
+export interface OwnerAnalyticsResponse {
+  ok: true;
+  generatedAt: number;
+  ownerEmail: string;
+  system: { storageMode: 'memory' | 'redis'; persistent: boolean; uptimeS: number };
+  overview: {
+    totalUsers: number;
+    newUsersToday: number;
+    newUsers7d: number;
+    verifiedUsers: number;
+    totalDecks: number;
+    liveDecksCount: number;
+    totalSlides: number;
+    totalResponses: number;
+    totalVisits: number;
+    totalRoomJoins: number;
+    totalSubmissionsTracked: number;
+  };
+  daily: Array<{ date: string; visits: number; joins: number; submissions: number; signups: number }>;
+  geo: {
+    byCountry: Array<{ country: string; count: number; pct: number }>;
+    byCity: Array<{ city: string; region: string; country: string; count: number; pct: number }>;
+  };
+  devices: { mobile: number; tablet: number; desktop: number };
+  slideTypes: Array<{ type: SlideType; count: number }>;
+  liveRooms: Array<{
+    deckId: DeckId;
+    title: string;
+    roomCode: RoomCode;
+    ownerName: string;
+    slideCount: number;
+    responseCount: number;
+    updatedAt: number;
+  }>;
+  topProjects: Array<{
+    deckId: DeckId;
+    title: string;
+    roomCode: RoomCode;
+    ownerName: string;
+    slideCount: number;
+    responseCount: number;
+    isLive: boolean;
+    updatedAt: number;
+  }>;
+  recentUsers: Array<{
+    id: UserId;
+    displayName: string;
+    email: string;
+    username: string;
+    emailVerified: boolean;
+    deckCount: number;
+    createdAt: number;
+  }>;
+  recentGeoEvents: GeoActivityItem[];
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -141,6 +211,22 @@ export const api = {
   },
   serverInfo(): Promise<ServerInfoResponse> {
     return request('/api/server-info');
+  },
+  getOwnerAnalytics(): Promise<OwnerAnalyticsResponse> {
+    return request('/api/owner/analytics', { cache: 'no-store' });
+  },
+  sendVisitBeacon(path: string): void {
+    try {
+      void fetch('/api/analytics/beacon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+        keepalive: true,
+        credentials: 'same-origin',
+      }).catch(() => {});
+    } catch {
+      // ignore beacon errors
+    }
   },
 
   // User Account Auth

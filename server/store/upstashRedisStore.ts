@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import { LIMITS, POLL_INTERVALS } from '../../shared/constants.js';
 import { wordKey } from '../../shared/normalize.js';
 import type {
+  AnalyticsSnapshot,
   Deck,
   DeckId,
   DeckSummary,
   FeedItem,
   FolderId,
+  GeoActivityItem,
   MultipleChoiceAggregate,
   MySlideStatus,
   OptionId,
@@ -2428,5 +2430,124 @@ export class UpstashRedisStore implements DataStore {
       return { allowed: false, retryAfterS };
     }
     return { allowed: true, retryAfterS: 0 };
+  }
+
+  async listAllUsers(): Promise<UserAccount[]> {
+    const raws = await this.cmd<string[]>(['HVALS', this.kUsers()]);
+    if (!Array.isArray(raws) || raws.length === 0) return [];
+    const out: UserAccount[] = [];
+    for (const raw of raws) {
+      if (typeof raw !== 'string' || !raw) continue;
+      try {
+        const u = JSON.parse(raw) as StoredUser;
+        out.push(this.toPublicUser(u));
+      } catch {
+        // ignore malformed
+      }
+    }
+    out.sort((a, b) => b.createdAt - a.createdAt);
+    return out;
+  }
+
+  async recordAnalyticsEvent(item: GeoActivityItem): Promise<void> {
+    const field =
+      item.event === 'visit'
+        ? 'visits'
+        : item.event === 'join'
+          ? 'joins'
+          : item.event === 'submit'
+            ? 'submissions'
+            : 'signups';
+    const dateKey = new Date(item.at + 7 * 3600_000).toISOString().slice(0, 10);
+    const dailyKey = `ml:an:daily:${dateKey}`;
+    const country = item.country || 'UNKNOWN';
+    const cityKey = `${item.city || 'Unknown'}|${item.region || ''}|${country}`;
+
+    await this.pipeline([
+      ['HINCRBY', 'ml:an:totals', field, 1],
+      ['HINCRBY', dailyKey, field, 1],
+      ['EXPIRE', dailyKey, 90 * 24 * 60 * 60],
+      ['HINCRBY', 'ml:an:country', country, 1],
+      ['HINCRBY', 'ml:an:city', cityKey, 1],
+      ['HINCRBY', 'ml:an:device', item.device, 1],
+      ['LPUSH', 'ml:an:recent', JSON.stringify(item)],
+      ['LTRIM', 'ml:an:recent', 0, 39],
+    ]);
+  }
+
+  async getAnalyticsSnapshot(days = 14): Promise<AnalyticsSnapshot> {
+    const now = Date.now();
+    const dates: string[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      dates.push(new Date(now + 7 * 3600_000 - i * 86_400_000).toISOString().slice(0, 10));
+    }
+
+    const cmds: (string | number)[][] = [
+      ['HGETALL', 'ml:an:totals'],
+      ['HGETALL', 'ml:an:country'],
+      ['HGETALL', 'ml:an:city'],
+      ['HGETALL', 'ml:an:device'],
+      ['LRANGE', 'ml:an:recent', 0, 39],
+      ...dates.map((d) => ['HGETALL', `ml:an:daily:${d}`] as (string | number)[]),
+    ];
+    const results = await this.pipeline(cmds);
+
+    const toHash = (raw: unknown): Record<string, number> => {
+      const out: Record<string, number> = {};
+      if (Array.isArray(raw)) {
+        for (let i = 0; i + 1 < raw.length; i += 2) {
+          out[String(raw[i])] = Number(raw[i + 1] ?? 0);
+        }
+      } else if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          out[k] = Number(v ?? 0);
+        }
+      }
+      return out;
+    };
+
+    const totalsHash = toHash(results[0]);
+    const countries = toHash(results[1]);
+    const cities = toHash(results[2]);
+    const devicesHash = toHash(results[3]);
+    const recentRaw = Array.isArray(results[4]) ? (results[4] as string[]) : [];
+    const recentEvents: GeoActivityItem[] = [];
+    for (const s of recentRaw) {
+      if (typeof s !== 'string') continue;
+      try {
+        recentEvents.push(JSON.parse(s) as GeoActivityItem);
+      } catch {
+        // ignore
+      }
+    }
+
+    const daily = dates.map((date, idx) => {
+      const h = toHash(results[5 + idx]);
+      return {
+        date,
+        visits: h.visits ?? 0,
+        joins: h.joins ?? 0,
+        submissions: h.submissions ?? 0,
+        signups: h.signups ?? 0,
+      };
+    });
+
+    return {
+      totals: {
+        visits: totalsHash.visits ?? 0,
+        joins: totalsHash.joins ?? 0,
+        submissions: totalsHash.submissions ?? 0,
+        signups: totalsHash.signups ?? 0,
+      },
+      daily,
+      countries,
+      cities,
+      devices: {
+        mobile: devicesHash.mobile ?? 0,
+        tablet: devicesHash.tablet ?? 0,
+        desktop: devicesHash.desktop ?? 0,
+      },
+      recentEvents,
+    };
   }
 }

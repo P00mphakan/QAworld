@@ -1,13 +1,30 @@
-import { Suspense, lazy, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Suspense, lazy, useEffect, useRef, type ReactNode } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { api } from './lib/api.js';
 import { AuthProvider, useAuth } from './lib/auth.js';
 
 const AuthPage = lazy(() => import('./pages/AuthPage.js'));
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage.js'));
 const AccountSettingsPage = lazy(() => import('./pages/AccountSettingsPage.js'));
+const OwnerAdminPage = lazy(() => import('./pages/OwnerAdminPage.js'));
 const EditorPage = lazy(() => import('./pages/EditorPage.js'));
 const PresentPage = lazy(() => import('./pages/PresentPage.js'));
 const JoinPage = lazy(() => import('./pages/JoinPage.js'));
+
+function RouteBeacon() {
+  const location = useLocation();
+  const lastPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const path = location.pathname;
+    if (path.startsWith('/owner-admin')) return;
+    if (lastPathRef.current === path) return;
+    lastPathRef.current = path;
+    api.sendVisitBeacon(path);
+  }, [location.pathname]);
+
+  return null;
+}
 
 function RouteFallback() {
   return (
@@ -31,6 +48,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 export function App() {
   return (
     <AuthProvider>
+      <RouteBeacon />
       <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route
@@ -46,6 +64,14 @@ export function App() {
             element={
               <RequireAuth>
                 <AccountSettingsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/owner-admin"
+            element={
+              <RequireAuth>
+                <OwnerAdminPage />
               </RequireAuth>
             }
           />

@@ -5,11 +5,13 @@ import path from 'node:path';
 import { LIMITS, POLL_INTERVALS } from '../../shared/constants.js';
 import { wordKey } from '../../shared/normalize.js';
 import type {
+  AnalyticsSnapshot,
   Deck,
   DeckId,
   DeckSummary,
   FeedItem,
   FolderId,
+  GeoActivityItem,
   MultipleChoiceAggregate,
   MySlideStatus,
   OptionId,
@@ -189,6 +191,15 @@ export class MemoryFileStore implements DataStore {
   private readonly sessions = new Map<string, SessionRuntime>(); // `${deckId}:${sessionId}`
   private readonly online = new Map<DeckId, Map<ParticipantId, number>>();
   private readonly rateBuckets = new Map<string, { count: number; expiresAt: number }>();
+  private readonly analyticsTotals = { visits: 0, joins: 0, submissions: 0, signups: 0 };
+  private readonly analyticsDaily = new Map<
+    string,
+    { visits: number; joins: number; submissions: number; signups: number }
+  >();
+  private readonly analyticsCountries = new Map<string, number>();
+  private readonly analyticsCities = new Map<string, number>();
+  private readonly analyticsDevices = { mobile: 0, tablet: 0, desktop: 0 };
+  private readonly analyticsRecent: GeoActivityItem[] = [];
 
   // Persistence queues
   private readonly deckWriteTimers = new Map<DeckId, NodeJS.Timeout>();
@@ -2270,5 +2281,67 @@ export class MemoryFileStore implements DataStore {
       return { allowed: false, retryAfterS };
     }
     return { allowed: true, retryAfterS: 0 };
+  }
+
+  async listAllUsers(): Promise<UserAccount[]> {
+    await this.ensureInitialized();
+    const out: UserAccount[] = [];
+    for (const u of this.usersById.values()) {
+      out.push(this.toPublicUser(u));
+    }
+    out.sort((a, b) => b.createdAt - a.createdAt);
+    return out;
+  }
+
+  async recordAnalyticsEvent(item: GeoActivityItem): Promise<void> {
+    const field =
+      item.event === 'visit'
+        ? 'visits'
+        : item.event === 'join'
+          ? 'joins'
+          : item.event === 'submit'
+            ? 'submissions'
+            : 'signups';
+    this.analyticsTotals[field] += 1;
+    const dateKey = new Date(item.at + 7 * 3600_000).toISOString().slice(0, 10);
+    const day = this.analyticsDaily.get(dateKey) ?? {
+      visits: 0,
+      joins: 0,
+      submissions: 0,
+      signups: 0,
+    };
+    day[field] += 1;
+    this.analyticsDaily.set(dateKey, day);
+
+    const country = item.country || 'UNKNOWN';
+    this.analyticsCountries.set(country, (this.analyticsCountries.get(country) ?? 0) + 1);
+    const cityKey = `${item.city || 'Unknown'}|${item.region || ''}|${country}`;
+    this.analyticsCities.set(cityKey, (this.analyticsCities.get(cityKey) ?? 0) + 1);
+    this.analyticsDevices[item.device] = (this.analyticsDevices[item.device] ?? 0) + 1;
+    this.analyticsRecent.unshift(item);
+    if (this.analyticsRecent.length > 40) this.analyticsRecent.length = 40;
+  }
+
+  async getAnalyticsSnapshot(days = 14): Promise<AnalyticsSnapshot> {
+    const now = Date.now();
+    const daily: AnalyticsSnapshot['daily'] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const date = new Date(now + 7 * 3600_000 - i * 86_400_000).toISOString().slice(0, 10);
+      const d = this.analyticsDaily.get(date) ?? {
+        visits: 0,
+        joins: 0,
+        submissions: 0,
+        signups: 0,
+      };
+      daily.push({ date, ...d });
+    }
+    return {
+      totals: { ...this.analyticsTotals },
+      daily,
+      countries: Object.fromEntries(this.analyticsCountries.entries()),
+      cities: Object.fromEntries(this.analyticsCities.entries()),
+      devices: { ...this.analyticsDevices },
+      recentEvents: [...this.analyticsRecent],
+    };
   }
 }

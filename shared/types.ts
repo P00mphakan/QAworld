@@ -1014,3 +1014,111 @@ export interface DeckResultsSummaryResponse {
   questions: QuestionResultSummary[];
   leaderboard: ParticipantRankingEntry[];
 }
+
+// ───────────────────────────── Owner Analytics DTOs ─────────────────────────────
+export type AnalyticsEventKind = 'visit' | 'join' | 'submit' | 'signup';
+export type DeviceKind = 'mobile' | 'tablet' | 'desktop';
+
+export interface GeoActivityItem {
+  at: number;
+  event: AnalyticsEventKind;
+  country: string;
+  region: string;
+  city: string;
+  device: DeviceKind;
+  path?: string;
+}
+
+export interface AnalyticsSnapshot {
+  totals: {
+    visits: number;
+    joins: number;
+    submissions: number;
+    signups: number;
+  };
+  daily: Array<{
+    date: string;
+    visits: number;
+    joins: number;
+    submissions: number;
+    signups: number;
+  }>;
+  countries: Record<string, number>;
+  cities: Record<string, number>;
+  devices: {
+    mobile: number;
+    tablet: number;
+    desktop: number;
+  };
+  recentEvents: GeoActivityItem[];
+}
+
+export interface OwnerAnalyticsResponse {
+  ok: true;
+  generatedAt: number;
+  ownerEmail: string;
+  system: {
+    storageMode: 'memory' | 'redis';
+    persistent: boolean;
+    uptimeS: number;
+  };
+  overview: {
+    totalUsers: number;
+    newUsersToday: number;
+    newUsers7d: number;
+    verifiedUsers: number;
+    totalDecks: number;
+    liveDecksCount: number;
+    totalSlides: number;
+    totalResponses: number;
+    totalVisits: number;
+    totalRoomJoins: number;
+    totalSubmissionsTracked: number;
+  };
+  daily: Array<{
+    date: string;
+    visits: number;
+    joins: number;
+    submissions: number;
+    signups: number;
+  }>;
+  geo: {
+    byCountry: Array<{ country: string; count: number; pct: number }>;
+    byCity: Array<{ city: string; region: string; country: string; count: number; pct: number }>;
+  };
+  devices: {
+    mobile: number;
+    tablet: number;
+    desktop: number;
+  };
+  slideTypes: Array<{ type: SlideType; count: number }>;
+  liveRooms: Array<{
+    deckId: DeckId;
+    title: string;
+    roomCode: RoomCode;
+    ownerName: string;
+    slideCount: number;
+    responseCount: number;
+    updatedAt: number;
+  }>;
+  topProjects: Array<{
+    deckId: DeckId;
+    title: string;
+    roomCode: RoomCode;
+    ownerName: string;
+    slideCount: number;
+    responseCount: number;
+    isLive: boolean;
+    updatedAt: number;
+  }>;
+  recentUsers: Array<{
+    id: UserId;
+    displayName: string;
+    email: string;
+    username: string;
+    emailVerified: boolean;
+    deckCount: number;
+    createdAt: number;
+  }>;
+  recentGeoEvents: GeoActivityItem[];
+}

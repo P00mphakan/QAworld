@@ -18,11 +18,14 @@ import { normalizeText, normalizeWordEntry } from '../shared/normalize.js';
 import { generateRoomCode, parseRoomCode } from '../shared/roomCode.js';
 import type {
   AdminMeResponse,
+  AnalyticsEventKind,
   AuthMeResponse,
   CsvExportKind,
   Deck,
+  DeviceKind,
   FolderId,
   FolderListResponse,
+  GeoActivityItem,
   HealthResponse,
   LeaderboardSlide,
   LiveChangedResponse,
@@ -32,6 +35,7 @@ import type {
   MeResponse,
   MultipleChoiceSlide,
   OpenEndedSlide,
+  OwnerAnalyticsResponse,
   Participant,
   PinOnImageSlide,
   ProjectCollaborator,
@@ -709,6 +713,72 @@ async function allocateUniqueRoomCode(store: DataStore): Promise<string> {
   return generateRoomCode(existing);
 }
 
+const DEFAULT_OWNER_EMAIL = 'poomphakan@gmail.com';
+
+function isOwnerUser(user: UserAccount): boolean {
+  const email = user.email.trim().toLowerCase();
+  if (email === DEFAULT_OWNER_EMAIL) return true;
+  const extra = process.env.OWNER_EMAILS?.split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return Boolean(extra && extra.includes(email));
+}
+
+function safeDecodeGeoHeader(val: string | undefined, fallback: string): string {
+  if (!val) return fallback;
+  try {
+    return decodeURIComponent(val).trim() || fallback;
+  } catch {
+    return val.trim() || fallback;
+  }
+}
+
+function detectDevice(ua: string | undefined): DeviceKind {
+  const s = (ua ?? '').toLowerCase();
+  if (/ipad|tablet|playbook|silk|(android(?!.*mobile))/i.test(s)) return 'tablet';
+  if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/i.test(s)) return 'mobile';
+  return 'desktop';
+}
+
+function extractGeoAndDevice(
+  req: Request,
+  event: AnalyticsEventKind,
+  pathStr?: string,
+): GeoActivityItem {
+  const country = safeDecodeGeoHeader(
+    req.headers['x-vercel-ip-country'] as string | undefined,
+    process.env.VERCEL ? 'UNKNOWN' : 'LOCAL',
+  ).toUpperCase();
+  const region = safeDecodeGeoHeader(
+    req.headers['x-vercel-ip-country-region'] as string | undefined,
+    '',
+  );
+  const city = safeDecodeGeoHeader(
+    req.headers['x-vercel-ip-city'] as string | undefined,
+    country === 'LOCAL' ? 'Localhost' : 'Unknown',
+  );
+  const device = detectDevice(req.headers['user-agent']);
+  return {
+    at: Date.now(),
+    event,
+    country,
+    region,
+    city,
+    device,
+    ...(pathStr ? { path: pathStr.slice(0, 120) } : {}),
+  };
+}
+
+function trackAnalytics(
+  store: DataStore,
+  req: Request,
+  event: AnalyticsEventKind,
+  pathStr?: string,
+): void {
+  const item = extractGeoAndDevice(req, event, pathStr);
+  void store.recordAnalyticsEvent(item).catch(() => {});
+}
+
 export function createApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -777,6 +847,189 @@ export function createApp(): express.Express {
       };
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
+    }),
+  );
+
+  // Public PDPA-safe visit beacon (records Vercel Geo headers only, zero IP storage)
+  app.post(
+    '/api/analytics/beacon',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const ip = getClientIp(req);
+      if (!isLoopbackIp(ip)) {
+        const rate = await store.hit(`beacon:${ip}`, 60, 60);
+        if (!rate.allowed) {
+          res.status(204).end();
+          return;
+        }
+      }
+      const pathStr = typeof req.body?.path === 'string' ? req.body.path.trim() : '/';
+      if (!pathStr.startsWith('/owner-admin')) {
+        trackAnalytics(store, req, 'visit', pathStr);
+      }
+      res.status(204).end();
+    }),
+  );
+
+  // Private Owner-Only Analytics Console API (strictly poomphakan@gmail.com; stealth 404 for others)
+  app.get(
+    '/api/owner/analytics',
+    ah(async (req, res) => {
+      const store = await getReadyStore();
+      const user = await requireAuth(req, store);
+      if (!isOwnerUser(user)) {
+        res.status(404).json({ ok: false, error: { code: 'ROOM_NOT_FOUND', message: 'Not found' } });
+        return;
+      }
+
+      const [users, decks, snap] = await Promise.all([
+        store.listAllUsers(),
+        store.listDecks(),
+        store.getAnalyticsSnapshot(14),
+      ]);
+
+      const now = Date.now();
+      const todayKey = new Date(now + 7 * 3600_000).toISOString().slice(0, 10);
+      const sevenDaysAgo = now - 7 * 86_400_000;
+
+      let newUsersToday = 0;
+      let newUsers7d = 0;
+      let verifiedUsers = 0;
+      for (const u of users) {
+        if (new Date(u.createdAt + 7 * 3600_000).toISOString().slice(0, 10) === todayKey) {
+          newUsersToday += 1;
+        }
+        if (u.createdAt >= sevenDaysAgo) newUsers7d += 1;
+        if (u.emailVerified) verifiedUsers += 1;
+      }
+
+      const deckCountByOwner = new Map<string, number>();
+      const slideTypeCounts = new Map<SlideType, number>();
+      const ALL_TYPES: SlideType[] = [
+        'wordcloud',
+        'multiple_choice',
+        'open_ended',
+        'qa',
+        'pin_on_image',
+        'select_answer',
+        'type_answer',
+        'leaderboard',
+      ];
+      for (const t of ALL_TYPES) slideTypeCounts.set(t, 0);
+
+      let liveDecksCount = 0;
+      let totalSlides = 0;
+      let totalResponses = 0;
+
+      for (const d of decks) {
+        deckCountByOwner.set(d.ownerId, (deckCountByOwner.get(d.ownerId) ?? 0) + 1);
+        if (d.isLive) liveDecksCount += 1;
+        totalSlides += d.slideCount;
+        totalResponses += d.responseCount;
+        for (const s of d.previewSlides ?? []) {
+          slideTypeCounts.set(s.type, (slideTypeCounts.get(s.type) ?? 0) + 1);
+        }
+      }
+
+      const totalCountryHits = Object.values(snap.countries).reduce((a, b) => a + b, 0) || 1;
+      const byCountry = Object.entries(snap.countries)
+        .map(([country, count]) => ({
+          country,
+          count,
+          pct: Math.round((count / totalCountryHits) * 1000) / 10,
+        }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 20);
+
+      const totalCityHits = Object.values(snap.cities).reduce((a, b) => a + b, 0) || 1;
+      const byCity = Object.entries(snap.cities)
+        .map(([key, count]) => {
+          const [city = 'Unknown', region = '', country = 'UNKNOWN'] = key.split('|');
+          return {
+            city,
+            region,
+            country,
+            count,
+            pct: Math.round((count / totalCityHits) * 1000) / 10,
+          };
+        })
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 20);
+
+      const liveRooms = decks
+        .filter((d) => d.isLive)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 20)
+        .map((d) => ({
+          deckId: d.id,
+          title: d.title,
+          roomCode: d.roomCode,
+          ownerName: d.ownerName,
+          slideCount: d.slideCount,
+          responseCount: d.responseCount,
+          updatedAt: d.updatedAt,
+        }));
+
+      const topProjects = [...decks]
+        .sort((a, b) => b.responseCount - a.responseCount || b.updatedAt - a.updatedAt)
+        .slice(0, 10)
+        .map((d) => ({
+          deckId: d.id,
+          title: d.title,
+          roomCode: d.roomCode,
+          ownerName: d.ownerName,
+          slideCount: d.slideCount,
+          responseCount: d.responseCount,
+          isLive: d.isLive,
+          updatedAt: d.updatedAt,
+        }));
+
+      const recentUsers = users.slice(0, 50).map((u) => ({
+        id: u.id,
+        displayName: u.displayName,
+        email: u.email,
+        username: u.username,
+        emailVerified: Boolean(u.emailVerified),
+        deckCount: deckCountByOwner.get(u.id) ?? 0,
+        createdAt: u.createdAt,
+      }));
+
+      const payload: OwnerAnalyticsResponse = {
+        ok: true,
+        generatedAt: now,
+        ownerEmail: user.email,
+        system: {
+          storageMode: store.mode,
+          persistent: store.persistent,
+          uptimeS: Math.floor(process.uptime()),
+        },
+        overview: {
+          totalUsers: users.length,
+          newUsersToday,
+          newUsers7d,
+          verifiedUsers,
+          totalDecks: decks.length,
+          liveDecksCount,
+          totalSlides,
+          totalResponses,
+          totalVisits: snap.totals.visits,
+          totalRoomJoins: snap.totals.joins,
+          totalSubmissionsTracked: snap.totals.submissions,
+        },
+        daily: snap.daily,
+        geo: { byCountry, byCity },
+        devices: snap.devices,
+        slideTypes: ALL_TYPES.map((type) => ({ type, count: slideTypeCounts.get(type) ?? 0 })).sort(
+          (a, b) => b.count - a.count,
+        ),
+        liveRooms,
+        topProjects,
+        recentUsers,
+        recentGeoEvents: snap.recentEvents,
+      };
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(payload);
     }),
   );
 
@@ -880,6 +1133,7 @@ export function createApp(): express.Express {
       });
 
       setUserCookie(req, res, user.id);
+      trackAnalytics(store, req, 'signup', '/signup');
       res.status(201).json({ ok: true, user });
     }),
   );
@@ -3024,6 +3278,7 @@ async function resolveOwnedFolderId(
       }
 
       const room = await buildPublicRoomState(store, deck);
+      trackAnalytics(store, req, 'join', `/join/${deck.roomCode}`);
       res.setHeader('Cache-Control', 'no-store');
       res.status(201).json({
         ok: true,
