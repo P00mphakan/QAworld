@@ -792,15 +792,26 @@ export default function JoinPage() {
               onSubmitWords={(words) => handleSubmitAnswer({ words })}
             />
           ) : room.slide.type === 'multiple_choice' ? (
-            <ChoiceCards
-              key={room.slide.id}
-              slide={room.slide}
-              theme={room.theme}
-              initialSelection={submittedState?.choiceIds}
-              submitting={submitting}
-              error={submitError}
-              onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
-            />
+            <div className="space-y-4">
+              {room.slide.settings.imageUrl && (
+                <div className="rounded-2xl overflow-hidden border border-[var(--ml-divider)] bg-white p-2 shadow-[var(--shadow-1)]">
+                  <img
+                    src={room.slide.settings.imageUrl}
+                    alt={room.slide.question || 'ภาพประกอบคำถาม'}
+                    className="w-full max-h-60 object-contain rounded-xl"
+                  />
+                </div>
+              )}
+              <ChoiceCards
+                key={room.slide.id}
+                slide={room.slide}
+                theme={room.theme}
+                initialSelection={submittedState?.choiceIds}
+                submitting={submitting}
+                error={submitError}
+                onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
+              />
+            </div>
           ) : room.slide.type === 'open_ended' ? (
             <OpenEndedForm
               key={room.slide.id}
@@ -819,22 +830,44 @@ export default function JoinPage() {
               onSubmitPins={(pins) => handleSubmitAnswer({ pins })}
             />
           ) : room.slide.type === 'select_answer' ? (
-            <SelectAnswerForm
-              key={room.slide.id}
-              slide={room.slide}
-              theme={room.theme}
-              submitting={submitting}
-              error={submitError}
-              onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
-            />
+            <div className="space-y-4">
+              {room.slide.settings.imageUrl && (
+                <div className="rounded-2xl overflow-hidden border border-[var(--ml-divider)] bg-white p-2 shadow-[var(--shadow-1)]">
+                  <img
+                    src={room.slide.settings.imageUrl}
+                    alt={room.slide.question || 'ภาพประกอบคำถาม'}
+                    className="w-full max-h-60 object-contain rounded-xl"
+                  />
+                </div>
+              )}
+              <SelectAnswerForm
+                key={room.slide.id}
+                slide={room.slide}
+                theme={room.theme}
+                submitting={submitting}
+                error={submitError}
+                onSubmitChoices={(choiceIds) => handleSubmitAnswer({ choiceIds })}
+              />
+            </div>
           ) : (
-            <TypeAnswerForm
-              key={room.slide.id}
-              slide={room.slide}
-              submitting={submitting}
-              error={submitError}
-              onSubmitText={(text) => handleSubmitAnswer({ text })}
-            />
+            <div className="space-y-4">
+              {room.slide.settings.imageUrl && (
+                <div className="rounded-2xl overflow-hidden border border-[var(--ml-divider)] bg-white p-2 shadow-[var(--shadow-1)]">
+                  <img
+                    src={room.slide.settings.imageUrl}
+                    alt={room.slide.question || 'ภาพประกอบคำถาม'}
+                    className="w-full max-h-60 object-contain rounded-xl"
+                  />
+                </div>
+              )}
+              <TypeAnswerForm
+                key={room.slide.id}
+                slide={room.slide}
+                submitting={submitting}
+                error={submitError}
+                onSubmitText={(text) => handleSubmitAnswer({ text })}
+              />
+            </div>
           )}
         </main>
       </div>

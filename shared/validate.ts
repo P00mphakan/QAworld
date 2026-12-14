@@ -350,6 +350,8 @@ export function validateMcSettings(
     }
     next.showPercentages = p.showPercentages;
   }
+  const imgErr = applyOptionalSlideImageFields(p, next);
+  if (imgErr) return imgErr;
 
   // Enforce invariant: single selection => maxSelections = 1; multi => 2..optionCount
   if (!next.allowMultipleSelection) {
@@ -574,6 +576,36 @@ function isValidImageUrl(url: string): boolean {
   );
 }
 
+function applyOptionalSlideImageFields(
+  p: Record<string, unknown>,
+  next: { imageUrl?: string | null; imageLayout?: 'center' | 'left' | 'right' },
+): ValidationResult<never> | null {
+  if (p.imageUrl !== undefined) {
+    if (p.imageUrl === null || p.imageUrl === '') {
+      next.imageUrl = null;
+    } else if (typeof p.imageUrl === 'string' && isValidImageUrl(p.imageUrl)) {
+      next.imageUrl = p.imageUrl;
+    } else {
+      return fail(
+        'VALIDATION_FAILED',
+        'Image must be a valid URL or compressed image under 380 KB',
+        'settings.imageUrl',
+      );
+    }
+  }
+  if (p.imageLayout !== undefined) {
+    if (p.imageLayout !== 'center' && p.imageLayout !== 'left' && p.imageLayout !== 'right') {
+      return fail(
+        'VALIDATION_FAILED',
+        'imageLayout must be center, left, or right',
+        'settings.imageLayout',
+      );
+    }
+    next.imageLayout = p.imageLayout;
+  }
+  return null;
+}
+
 export function validatePinTargetZone(raw: unknown): ValidationResult<PinTargetZone | null> {
   if (raw === null) return { ok: true, value: null };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -690,6 +722,8 @@ export function validateSelectAnswerSettings(
     }
     next.allowMultipleSelection = p.allowMultipleSelection;
   }
+  const imgErr = applyOptionalSlideImageFields(p, next);
+  if (imgErr) return imgErr;
 
   return { ok: true, value: next };
 }
@@ -746,6 +780,8 @@ export function validateTypeAnswerSettings(
     }
     next.caseSensitive = p.caseSensitive;
   }
+  const imgErr = applyOptionalSlideImageFields(p, next);
+  if (imgErr) return imgErr;
   if (p.acceptedAnswers !== undefined) {
     if (!Array.isArray(p.acceptedAnswers) || p.acceptedAnswers.length > LIMITS.typeAnswerMaxAccepted) {
       return fail(

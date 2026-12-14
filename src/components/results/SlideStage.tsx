@@ -128,6 +128,73 @@ export function SlideStage({
   const contentHeightU = isPresent ? 660 : 720;
   const isQuiz = slide.type === 'select_answer' || slide.type === 'type_answer';
 
+  const slideImageUrl =
+    slide.type === 'multiple_choice' ||
+    slide.type === 'select_answer' ||
+    slide.type === 'type_answer'
+      ? (slide.settings.imageUrl ?? null)
+      : null;
+  const slideImageLayout =
+    slide.type === 'multiple_choice' ||
+    slide.type === 'select_answer' ||
+    slide.type === 'type_answer'
+      ? (slide.settings.imageLayout ?? 'center')
+      : 'center';
+  const hasQuestionImage = Boolean(slideImageUrl);
+  const isSideImage = hasQuestionImage && (slideImageLayout === 'left' || slideImageLayout === 'right');
+  const isCenterImage = hasQuestionImage && slideImageLayout === 'center';
+
+  const renderSlideWithImageLayout = (chartContent: ReactNode) => {
+    if (!slideImageUrl) return chartContent;
+
+    const imagePanel = (
+      <div
+        className="flex items-center justify-center overflow-hidden"
+        style={{
+          borderRadius: 'calc(18 * var(--u))',
+          backgroundColor: 'var(--stage-surface)',
+          border: '1px solid var(--stage-border)',
+          boxShadow: 'var(--stage-shadow-card)',
+          padding: 'calc(12 * var(--u))',
+          ...(isSideImage
+            ? { width: '46%', height: '100%', flexShrink: 0 }
+            : { height: '46%', maxWidth: '72%', marginInline: 'auto', flexShrink: 0 }),
+        }}
+      >
+        <img
+          src={slideImageUrl}
+          alt={slide.question || 'ภาพประกอบคำถาม'}
+          className="w-full h-full object-contain"
+          style={{ borderRadius: 'calc(10 * var(--u))' }}
+        />
+      </div>
+    );
+
+    if (isSideImage) {
+      return (
+        <div
+          className={`w-full h-full flex items-stretch ${
+            slideImageLayout === 'right' ? 'flex-row-reverse' : 'flex-row'
+          }`}
+          style={{ gap: 'calc(40 * var(--u))' }}
+        >
+          {imagePanel}
+          <div className="flex-1 min-w-0 h-full">{chartContent}</div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="w-full h-full flex flex-col items-stretch"
+        style={{ gap: 'calc(20 * var(--u))' }}
+      >
+        {imagePanel}
+        <div className="flex-1 min-h-0 w-full">{chartContent}</div>
+      </div>
+    );
+  };
+
   return (
     <div
       data-theme={theme}
@@ -276,15 +343,19 @@ export function SlideStage({
                 joinHintText={joinHintText}
               />
             ) : slide.type === 'multiple_choice' ? (
-              <McBarChart
-                options={slide.options}
-                aggregate={aggregate?.type === 'multiple_choice' ? aggregate : undefined}
-                theme={theme}
-                showPercentages={slide.settings.showPercentages}
-                showSample={showSample}
-                singleColor={singleColorMc}
-                interactive={interactive}
-              />
+              renderSlideWithImageLayout(
+                <McBarChart
+                  options={slide.options}
+                  aggregate={aggregate?.type === 'multiple_choice' ? aggregate : undefined}
+                  theme={theme}
+                  showPercentages={slide.settings.showPercentages}
+                  showSample={showSample}
+                  singleColor={singleColorMc}
+                  interactive={interactive}
+                  orientation={isSideImage ? 'horizontal' : 'vertical'}
+                  compact={isCenterImage}
+                />,
+              )
             ) : slide.type === 'open_ended' ? (
               <OpenEndedView
                 aggregate={aggregate?.type === 'open_ended' ? aggregate : undefined}
@@ -315,26 +386,32 @@ export function SlideStage({
                 interactive={interactive}
               />
             ) : slide.type === 'select_answer' ? (
-              <SelectAnswerView
-                options={slide.options}
-                settings={slide.settings}
-                aggregate={aggregate?.type === 'select_answer' ? aggregate : undefined}
-                theme={theme}
-                answerRevealed={Boolean(slide.state.answerRevealed)}
-                showSample={showSample}
-              />
+              renderSlideWithImageLayout(
+                <SelectAnswerView
+                  options={slide.options}
+                  settings={slide.settings}
+                  aggregate={aggregate?.type === 'select_answer' ? aggregate : undefined}
+                  theme={theme}
+                  answerRevealed={Boolean(slide.state.answerRevealed)}
+                  showSample={showSample}
+                  orientation={isSideImage ? 'horizontal' : 'vertical'}
+                  compact={isCenterImage}
+                />,
+              )
             ) : slide.type === 'type_answer' ? (
-              <TypeAnswerView
-                deckId={deckId}
-                slideId={slide.id}
-                settings={slide.settings}
-                aggregate={aggregate?.type === 'type_answer' ? aggregate : undefined}
-                answerRevealed={Boolean(slide.state.answerRevealed)}
-                showSample={showSample}
-                interactive={interactive}
-                joinHintText={joinHintText}
-                onApproved={(agg) => onAggregateUpdated?.(agg)}
-              />
+              renderSlideWithImageLayout(
+                <TypeAnswerView
+                  deckId={deckId}
+                  slideId={slide.id}
+                  settings={slide.settings}
+                  aggregate={aggregate?.type === 'type_answer' ? aggregate : undefined}
+                  answerRevealed={Boolean(slide.state.answerRevealed)}
+                  showSample={showSample}
+                  interactive={interactive}
+                  joinHintText={joinHintText}
+                  onApproved={(agg) => onAggregateUpdated?.(agg)}
+                />,
+              )
             ) : (
               <LeaderboardView
                 aggregate={aggregate?.type === 'leaderboard' ? aggregate : undefined}

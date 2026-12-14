@@ -500,6 +500,8 @@ function buildPublicSlide(slide: Slide): PublicSlide {
         timerSeconds: slide.settings.timerSeconds,
         fasterGetsMorePoints: slide.settings.fasterGetsMorePoints,
         maxLength: slide.settings.maxLength,
+        ...(slide.settings.imageUrl ? { imageUrl: slide.settings.imageUrl } : {}),
+        ...(slide.settings.imageLayout ? { imageLayout: slide.settings.imageLayout } : {}),
       },
     };
   }

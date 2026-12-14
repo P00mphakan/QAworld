@@ -17,6 +17,8 @@ interface SelectAnswerViewProps {
   theme: ThemeId;
   answerRevealed?: boolean;
   showSample?: boolean;
+  orientation?: 'vertical' | 'horizontal';
+  compact?: boolean;
 }
 
 export function SelectAnswerView({
@@ -25,6 +27,8 @@ export function SelectAnswerView({
   theme,
   answerRevealed = false,
   showSample = false,
+  orientation = 'vertical',
+  compact = false,
 }: SelectAnswerViewProps) {
   const totalRespondents = aggregate?.respondents ?? 0;
   const totalSelections = aggregate?.totalSelections ?? 0;
@@ -41,6 +45,115 @@ export function SelectAnswerView({
   const count = options.length;
   const barWidthU = count <= 4 ? 190 : 145;
   const gapU = Math.max(32, Math.round(barWidthU * 0.45));
+
+  if (orientation === 'horizontal') {
+    const rowGapU = count <= 4 ? 22 : 14;
+    const barHeightU = count <= 4 ? 42 : 30;
+    const labelSizeU = count <= 4 ? 28 : 23;
+    const valSizeU = count <= 4 ? 26 : 22;
+
+    return (
+      <div className="relative w-full h-full flex flex-col justify-center">
+        <div
+          className="w-full flex flex-col justify-center"
+          style={{ gap: `calc(${rowGapU} * var(--u))` }}
+          aria-hidden={useSample ? 'true' : undefined}
+        >
+          {options.map((opt, idx) => {
+            const val = counts[idx] ?? 0;
+            const pctWidth = maxCount > 0 ? Math.max(val > 0 ? 4 : 0, (val / maxCount) * 100) : 0;
+            const baseColor = getMcBarColor(theme, idx, {
+              pastel: useSample,
+              customColor: opt.color,
+            });
+            const isCorrect = Boolean(opt.isCorrect);
+            const barColor = answerRevealed && isCorrect ? '#177A4C' : baseColor;
+            const dimBar = answerRevealed && !isCorrect;
+
+            return (
+              <div
+                key={opt.id}
+                className="w-full flex flex-col transition-opacity duration-300"
+                style={{ gap: 'calc(8 * var(--u))', opacity: dimBar ? 0.42 : 1 }}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div
+                    title={opt.label}
+                    className="truncate font-medium min-w-0 flex-1 flex items-center"
+                    style={{
+                      gap: 'calc(8 * var(--u))',
+                      fontSize: `calc(${labelSizeU} * var(--u))`,
+                      lineHeight: 1.3,
+                      color: answerRevealed && isCorrect ? '#177A4C' : 'var(--stage-ink)',
+                      fontWeight: answerRevealed && isCorrect ? 700 : 500,
+                    }}
+                  >
+                    {answerRevealed && isCorrect && (
+                      <Check
+                        style={{ width: 'calc(24 * var(--u))', height: 'calc(24 * var(--u))' }}
+                        strokeWidth={3}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate">{opt.label}</span>
+                  </div>
+                  <div
+                    className="tabular-nums shrink-0 flex items-baseline"
+                    style={{
+                      gap: 'calc(6 * var(--u))',
+                      fontSize: `calc(${valSizeU} * var(--u))`,
+                      lineHeight: 1.2,
+                      fontWeight: answerRevealed && isCorrect ? 800 : 600,
+                      color: answerRevealed && isCorrect ? '#177A4C' : 'var(--stage-ink)',
+                      fontFamily: 'var(--font-num)',
+                    }}
+                  >
+                    <span>{formatCount(val)}</span>
+                    <span style={{ fontSize: `calc(${valSizeU - 4} * var(--u))`, opacity: 0.7 }}>
+                      ({formatPercent(val, denom)})
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className="relative w-full overflow-hidden"
+                  style={{
+                    height: `calc(${barHeightU} * var(--u))`,
+                    backgroundColor: 'var(--stage-track)',
+                    borderRadius: 'calc(10 * var(--u))',
+                    boxShadow: answerRevealed && isCorrect ? '0 0 0 2px #177A4C' : undefined,
+                  }}
+                >
+                  <div
+                    className="absolute inset-y-0 left-0"
+                    style={{
+                      width: `${pctWidth}%`,
+                      backgroundColor: barColor,
+                      borderRadius: 'calc(10 * var(--u))',
+                      transition: 'width var(--dur-4) var(--ease-out-expo)',
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {useSample && (
+          <div
+            className="absolute right-0 bottom-0 rounded-full font-semibold pointer-events-none"
+            style={{
+              backgroundColor: 'var(--stage-track)',
+              color: 'var(--stage-ink-2)',
+              fontSize: 'calc(18 * var(--u))',
+              padding: 'calc(4 * var(--u)) calc(14 * var(--u))',
+            }}
+          >
+            ตัวอย่าง · Sample
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="relative w-full h-full flex flex-col justify-end">
@@ -70,9 +183,10 @@ export function SelectAnswerView({
               }}
             >
               <div
-                className="tabular-nums text-center mb-[calc(10*var(--u))] flex items-center gap-1.5"
+                className="tabular-nums text-center flex items-center gap-1.5"
                 style={{
-                  fontSize: 'calc(38 * var(--u))',
+                  marginBottom: compact ? 'calc(6 * var(--u))' : 'calc(10 * var(--u))',
+                  fontSize: compact ? 'calc(28 * var(--u))' : 'calc(38 * var(--u))',
                   lineHeight: 1.2,
                   fontWeight: answerRevealed && isCorrect ? 800 : 600,
                   color: answerRevealed && isCorrect ? '#177A4C' : 'var(--stage-ink)',
@@ -125,9 +239,9 @@ export function SelectAnswerView({
                 title={opt.label}
                 className="thai-clamp-2 w-full text-center font-medium"
                 style={{
-                  marginTop: 'calc(16 * var(--u))',
-                  minHeight: 'calc(92 * var(--u))',
-                  fontSize: 'calc(30 * var(--u))',
+                  marginTop: compact ? 'calc(10 * var(--u))' : 'calc(16 * var(--u))',
+                  minHeight: compact ? 'calc(56 * var(--u))' : 'calc(92 * var(--u))',
+                  fontSize: compact ? 'calc(24 * var(--u))' : 'calc(30 * var(--u))',
                   color: answerRevealed && isCorrect ? '#177A4C' : 'var(--stage-ink)',
                   fontWeight: answerRevealed && isCorrect ? 700 : 500,
                 }}

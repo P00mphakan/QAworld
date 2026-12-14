@@ -185,6 +185,8 @@ export interface ChoiceOption {
   isCorrect?: boolean;
 }
 
+export type SlideImageLayout = 'center' | 'left' | 'right';
+
 export interface MultipleChoiceSettings {
   allowMultipleSelection: boolean;
   /** 2..options.length when allowMultipleSelection, otherwise forced to 1. */
@@ -192,6 +194,10 @@ export interface MultipleChoiceSettings {
   allowChangeAnswer: boolean;
   /** false → show raw counts. */
   showPercentages: boolean;
+  /** Optional question illustration image (compressed WebP/JPEG Data URL or URL). */
+  imageUrl?: string | null;
+  /** Presentation layout when imageUrl is set: center (top), left, or right. */
+  imageLayout?: SlideImageLayout;
 }
 
 export interface MultipleChoiceSlide extends BaseSlide {
@@ -253,6 +259,8 @@ export interface SelectAnswerSettings {
   fasterGetsMorePoints: boolean;
   showCorrectAfterClose: boolean;
   allowMultipleSelection: boolean;
+  imageUrl?: string | null;
+  imageLayout?: SlideImageLayout;
 }
 
 export interface SelectAnswerSlide extends BaseSlide {
@@ -267,6 +275,8 @@ export interface TypeAnswerSettings {
   timerSeconds: number;
   fasterGetsMorePoints: boolean;
   maxLength: number;
+  imageUrl?: string | null;
+  imageLayout?: SlideImageLayout;
 }
 
 export interface TypeAnswerSlide extends BaseSlide {

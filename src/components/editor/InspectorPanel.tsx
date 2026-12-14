@@ -38,6 +38,7 @@ import { compressImageToDataUrl } from '../../lib/imageCompress.js';
 import { getMcBarColor } from '../../wordcloud/palette.js';
 import { NativeDialog } from '../ui/NativeDialog.js';
 import { DeckAudioAndSeasonalSection } from './DeckAudioAndSeasonalSection.js';
+import { SlideImageSection } from './SlideImageSection.js';
 import { SlideTypeSelect } from './SlideTypeSelect.js';
 
 interface InspectorPanelProps {
@@ -321,6 +322,20 @@ export function InspectorPanel({
                 className="ml-field-input w-full text-sm resize-y"
               />
             </div>
+
+            {(slide.type === 'multiple_choice' ||
+              slide.type === 'select_answer' ||
+              slide.type === 'type_answer') && (
+              <>
+                <hr className="border-0 border-t border-[var(--ml-divider)]" />
+                <SlideImageSection
+                  imageUrl={slide.settings.imageUrl}
+                  imageLayout={slide.settings.imageLayout ?? 'center'}
+                  onChange={(patch) => onUpdateSlide({ settings: patch })}
+                  onNotify={onNotify}
+                />
+              </>
+            )}
 
             <hr className="border-0 border-t border-[var(--ml-divider)]" />
 

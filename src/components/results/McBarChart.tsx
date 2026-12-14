@@ -17,6 +17,8 @@ interface McBarChartProps {
   showSample?: boolean;
   singleColor?: boolean;
   interactive?: boolean;
+  orientation?: 'vertical' | 'horizontal';
+  compact?: boolean;
 }
 
 export function McBarChart({
@@ -27,6 +29,8 @@ export function McBarChart({
   showSample = false,
   singleColor = false,
   interactive = true,
+  orientation = 'vertical',
+  compact = false,
 }: McBarChartProps) {
   const totalRespondents = aggregate?.respondents ?? 0;
   const totalSelections = aggregate?.totalSelections ?? 0;
@@ -57,6 +61,112 @@ export function McBarChart({
   // Bar width in stage units: up to 200u, shrink cleanly for 6-8 options
   const barWidthU = count <= 4 ? 190 : count <= 6 ? 150 : 120;
   const gapU = Math.max(32, Math.round(barWidthU * 0.45));
+
+  if (orientation === 'horizontal') {
+    const rowGapU = count <= 4 ? 22 : count <= 6 ? 14 : 10;
+    const barHeightU = count <= 4 ? 44 : count <= 6 ? 32 : 24;
+    const labelSizeU = count <= 4 ? 28 : count <= 6 ? 24 : 20;
+    const valSizeU = count <= 4 ? 28 : count <= 6 ? 24 : 20;
+
+    return (
+      <div ref={containerRef} className="relative w-full h-full flex flex-col justify-center">
+        {!useSample && (
+          <ol className="sr-only">
+            {options.map((opt, idx) => (
+              <li key={opt.id}>
+                {opt.label}: {counts[idx] ?? 0} คน (
+                {formatPercent(counts[idx] ?? 0, totalRespondents || totalSelections)})
+              </li>
+            ))}
+          </ol>
+        )}
+
+        <div
+          className="w-full flex flex-col justify-center"
+          style={{ gap: `calc(${rowGapU} * var(--u))` }}
+          aria-hidden={useSample ? 'true' : undefined}
+        >
+          {options.map((opt, idx) => {
+            const val = counts[idx] ?? 0;
+            const pctWidth = maxCount > 0 ? Math.max(val > 0 ? 4 : 0, (val / maxCount) * 100) : 0;
+            const isLeader = !useSample && val > 0 && val === maxCount;
+            const color = getMcBarColor(theme, idx, {
+              pastel: useSample,
+              singleColor,
+              customColor: opt.color,
+            });
+            const pctDenom = useSample ? sampleTotal : Math.max(1, totalRespondents || totalSelections);
+            const displayValue = showPercentages
+              ? formatPercent(val, pctDenom)
+              : formatCount(val);
+
+            return (
+              <div key={opt.id} className="w-full flex flex-col" style={{ gap: 'calc(8 * var(--u))' }}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <div
+                    title={opt.label}
+                    className="truncate font-medium min-w-0 flex-1"
+                    style={{
+                      fontSize: `calc(${labelSizeU} * var(--u))`,
+                      lineHeight: 1.3,
+                      color: 'var(--stage-ink)',
+                    }}
+                  >
+                    {opt.label}
+                  </div>
+                  <div
+                    className="tabular-nums shrink-0"
+                    style={{
+                      fontSize: `calc(${valSizeU} * var(--u))`,
+                      lineHeight: 1.2,
+                      fontWeight: isLeader ? 700 : 600,
+                      color: 'var(--stage-ink)',
+                      fontFamily: 'var(--font-num)',
+                    }}
+                  >
+                    {displayValue}
+                  </div>
+                </div>
+                <div
+                  className="relative w-full overflow-hidden"
+                  style={{
+                    height: `calc(${barHeightU} * var(--u))`,
+                    backgroundColor: 'var(--stage-track)',
+                    borderRadius: 'calc(10 * var(--u))',
+                  }}
+                >
+                  <div
+                    className="absolute inset-y-0 left-0"
+                    style={{
+                      width: `${pctWidth}%`,
+                      backgroundColor: color,
+                      borderRadius: 'calc(10 * var(--u))',
+                      transition: 'width var(--dur-4) var(--ease-out-expo)',
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {useSample && (
+          <div
+            className="absolute right-0 bottom-0 rounded-full font-semibold pointer-events-none"
+            style={{
+              backgroundColor: 'var(--stage-track)',
+              color: 'var(--stage-ink-2)',
+              fontSize: 'calc(18 * var(--u))',
+              padding: 'calc(4 * var(--u)) calc(14 * var(--u))',
+              lineHeight: 1.4,
+            }}
+          >
+            ตัวอย่าง · Sample
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className="relative w-full h-full flex flex-col justify-end">
@@ -130,9 +240,10 @@ export function McBarChart({
 
               {/* Value label above bar */}
               <div
-                className="tabular-nums text-center mb-[calc(12*var(--u))]"
+                className="tabular-nums text-center"
                 style={{
-                  fontSize: 'calc(44 * var(--u))',
+                  marginBottom: compact ? 'calc(6 * var(--u))' : 'calc(12 * var(--u))',
+                  fontSize: compact ? 'calc(32 * var(--u))' : 'calc(44 * var(--u))',
                   lineHeight: 1.2,
                   fontWeight: isLeader ? 700 : 600,
                   color: 'var(--stage-ink)',
@@ -191,9 +302,9 @@ export function McBarChart({
                 title={opt.label}
                 className="thai-clamp-2 w-full text-center font-medium"
                 style={{
-                  marginTop: 'calc(16 * var(--u))',
-                  minHeight: 'calc(92 * var(--u))',
-                  fontSize: 'calc(30 * var(--u))',
+                  marginTop: compact ? 'calc(10 * var(--u))' : 'calc(16 * var(--u))',
+                  minHeight: compact ? 'calc(56 * var(--u))' : 'calc(92 * var(--u))',
+                  fontSize: compact ? 'calc(24 * var(--u))' : 'calc(30 * var(--u))',
                   color: 'var(--stage-ink)',
                   textWrap: 'balance',
                 }}
