@@ -105,6 +105,7 @@ export function ControlBar({
   const hoverBtn = isDark ? 'hover:bg-white/10' : 'hover:bg-[var(--ml-surface-hover)]';
 
   const isQuiz = activeSlide?.type === 'select_answer' || activeSlide?.type === 'type_answer';
+  const isQuizLobby = activeSlide?.state.quizPhase === 'lobby';
   const isPinWithZone =
     activeSlide?.type === 'pin_on_image' && Boolean(activeSlide.settings.targetZone);
   const isPinSlide = activeSlide?.type === 'pin_on_image';
@@ -313,10 +314,10 @@ export function ControlBar({
         <button
           type="button"
           onClick={onNext}
-          disabled={activeSlideIndex >= slides.length - 1}
-          title="สไลด์ถัดไป (→)"
-          aria-label="สไลด์ถัดไป"
-          aria-keyshortcuts="ArrowRight PageDown Space"
+          disabled={!isQuizLobby && activeSlideIndex >= slides.length - 1}
+          title={isQuizLobby ? 'เริ่มคำถาม (→)' : 'สไลด์ถัดไป (→)'}
+          aria-label={isQuizLobby ? 'เริ่มคำถาม' : 'สไลด์ถัดไป'}
+          aria-keyshortcuts={isQuizLobby ? 'ArrowRight PageDown Space Enter' : 'ArrowRight PageDown Space'}
           className={`w-9 h-9 rounded-full inline-flex items-center justify-center disabled:opacity-35 cursor-pointer ${hoverBtn}`}
         >
           <ChevronRight className="w-5 h-5" aria-hidden="true" />

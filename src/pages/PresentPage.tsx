@@ -547,7 +547,7 @@ export default function PresentPage() {
 
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
         e.preventDefault();
-        if (e.key === ' ' && activeSlide?.state.quizPhase === 'lobby') {
+        if (activeSlide?.state.quizPhase === 'lobby') {
           void handleQuizAction('start');
           return;
         }
@@ -828,6 +828,10 @@ export default function PresentPage() {
           if (activeSlideIndex > 0) void selectSlide(deck.slides[activeSlideIndex - 1]!.id);
         }}
         onNext={() => {
+          if (activeSlide?.state.quizPhase === 'lobby') {
+            void handleQuizAction('start');
+            return;
+          }
           if (activeSlideIndex + 1 < deck.slides.length) {
             void selectSlide(deck.slides[activeSlideIndex + 1]!.id);
           }
